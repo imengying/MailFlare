@@ -178,10 +178,17 @@ pub async fn run_notifications(env: &Env) -> AppResult<()> {
                 "skipped"
             }
         };
-        db.prepare("UPDATE notification_jobs SET status = ?1, lease_until = 0, available_at = ?2 WHERE email_id = ?3 AND channel = ?4")
-            .bind_refs(&[D1Type::Text(status),D1Type::Real((util::now_secs()+60*job.attempts) as f64),D1Type::Text(&job.email_id),D1Type::Text(&job.channel)])?.run().await?;
-        db.prepare("UPDATE emails SET push_status = CASE WHEN EXISTS (SELECT 1 FROM notification_jobs WHERE email_id = ?1 AND status = 'pending') THEN 'pending' WHEN EXISTS (SELECT 1 FROM notification_jobs WHERE email_id = ?1 AND status = 'failed') THEN 'failed' WHEN EXISTS (SELECT 1 FROM notification_jobs WHERE email_id = ?1 AND status = 'ok') THEN 'ok' ELSE NULL END WHERE id = ?1")
-            .bind_refs(&[D1Type::Text(&job.email_id)])?.run().await?;
+        let finish = db.prepare("UPDATE notification_jobs SET status = ?1, lease_until = 0, available_at = ?2 WHERE email_id = ?3 AND channel = ?4 AND attempts = ?5 AND status = 'pending' AND lease_until > 0")
+            .bind_refs(&[D1Type::Text(status),D1Type::Real((util::now_secs()+60*job.attempts) as f64),D1Type::Text(&job.email_id),D1Type::Text(&job.channel),D1Type::Real(job.attempts as f64)])?;
+        let summarize = db.prepare("UPDATE emails SET push_status = CASE WHEN EXISTS (SELECT 1 FROM notification_jobs WHERE email_id = ?1 AND status = 'pending') THEN 'pending' WHEN EXISTS (SELECT 1 FROM notification_jobs WHERE email_id = ?1 AND status = 'failed') THEN 'failed' WHEN EXISTS (SELECT 1 FROM notification_jobs WHERE email_id = ?1 AND status = 'ok') THEN 'ok' ELSE NULL END WHERE id = ?1 AND EXISTS (SELECT 1 FROM notification_jobs WHERE email_id = ?1 AND channel = ?2 AND attempts = ?3 AND lease_until = 0)")
+            .bind_refs(&[D1Type::Text(&job.email_id),D1Type::Text(&job.channel),D1Type::Real(job.attempts as f64)])?;
+        let results = db.batch(vec![finish, summarize]).await?;
+        if results.len() != 2 || results.iter().any(|result| !result.success()) {
+            return Err(crate::error::AppError::Internal("更新通知状态失败".into()));
+        }
+        if results[0].meta()?.and_then(|meta| meta.changes) == Some(0) {
+            continue;
+        }
         if (status == "ok" || status == "failed")
             && let Some(code) = code
         {

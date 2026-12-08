@@ -79,5 +79,13 @@ export function isMobile(): boolean {
 
 /** 当前是否暗色主题（用于 Turnstile 挂件配色）。 */
 export function prefersDark(): boolean {
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const explicit = document.documentElement.dataset["theme"];
+  // 首屏脚本没跑成时没有 data-theme，退回系统主题。
+  return explicit === "dark"
+    || (explicit === undefined && window.matchMedia("(prefers-color-scheme: dark)").matches);
+}
+
+/** 系统是否要求减少动效；JS 里的平滑滚动要自己判断，CSS 媒体查询管不到。 */
+export function prefersReducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }

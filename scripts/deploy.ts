@@ -61,6 +61,12 @@ function ensureDatabase(): void {
 }
 
 async function main(): Promise<void> {
+  const mode = process.argv[2];
+  if (mode === "--check") {
+    await prepareDatabase({ readOnly: true });
+    return;
+  }
+
   ensureDatabase();
 
   log("初始化或检查数据库结构");

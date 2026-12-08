@@ -40,15 +40,14 @@ Access Key ID / Secret Access Key（权限选 **Object Read & Write**，
 
 | 构建配置 | 值 |
 |---|---|
-| Build command | `bun run build` |
+| Build command | `bun run build:cloud` |
 | Deploy command | `bun run deploy` |
-| Build variable | `BUN_VERSION=1.4.4` |
 
 `bun run deploy` 会依次完成：
 
 1. **创建 D1 数据库**（已存在则跳过）
 2. **初始化或检查数据库结构**：全新数据库用 `0001_init.sql` 创建完整表结构；已有数据库只检查，不自动执行升级 SQL。缺少字段或旧版去重索引不兼容时会停止发布并提示原因。
-3. 上传 Worker
+3. 构建并上传 Worker
 
 首次部署会自动创建 D1 和表结构。已有数据库升级到列表验证码版本时，先在 Cloudflare → D1 → `mailflare` → Console 执行 `PRAGMA table_info(emails);`，若没有 `otp_code` 列，再执行一次：
 
@@ -140,6 +139,11 @@ Bark 在「设置 → 消息通知」里启用：服务地址默认 `https://api
 也可以填写自建服务的根地址；Device Key 单独填写，留空保存不会覆盖已存的 Key。
 保存后点击「测试」检查通知。验证码推送和收信失败告警都会使用已启用的渠道。
 
+设置页顶部有分区导航，各分区标题旁的状态徽标会直接标出「未启用 / 配置不完整 / 已配置」，
+不必再靠读输入框占位符判断；Logo 与登录页背景填了地址就即时预览，格式不对会标红。
+侧栏底部的 **主题**（跟随系统 / 浅色 / 深色）与 **密度**（标准 / 紧凑）只影响本机显示，
+存在浏览器 localStorage 里，不进站点设置。
+
 新邮件入库时保存 `otp_code`，列表直接读取，不扫描完整正文。旧邮件不批量回填，列表不显示验证码，详情仍可实时提取。详情验证码支持一键复制。验证码提取由入库、详情页与通知共用：依次检查主题、纯文本和 HTML，支持数字、大写字母数字混合及连字符分组码。4 位数字和空格分组码只在明确的验证语境下识别；空格分组会合并成连续数字，保留前导零。邮编、订单号、优惠码等语境会被排除；同等可信但不同的候选不自动选取。每部分最多分析前 4000 个文本字符，复杂排版或缺少验证关键词的邮件仍可能漏提，可查看原文。
 
 验证码按渠道独立处理：成功渠道不重发，失败渠道最多尝试 3 轮，间隔 1、2 分钟；从实际收信起超过 10 分钟就停止。渠道禁用或邮件已进回收站时跳过。网络请求超时或进程在发送成功后中断，可能出现重复通知，无法保证恰好一次送达。渠道原有的 POST/GET 或格式兼容回退可能在一轮中发起多个请求。
@@ -148,7 +152,8 @@ Bark 在「设置 → 消息通知」里启用：服务地址默认 `https://api
 
 邮件详情中的「删除」移入回收站，可随时恢复；「彻底删除」需要再次确认，清理原文、附件和数据库记录。没有自动清空期限。尚在恢复的邮件暂时不能彻底删除；清理中途失败时保留记录，可再次点击「彻底删除」继续。
 
-详情中的「导出原文」下载原始 `.eml`。全量备份包含收件箱与回收站、未改写的正文/元数据、原文和已保存附件，不读取设置或推送密钥：
+详情中的「导出原文」下载原始 `.eml`；附件区的「打包下载」把该邮件全部已保存附件打成一个 ZIP。
+图片附件可在页面内展开预览；HTML 与纯文本都存在时，详情页可在两者之间切换。全量备份包含收件箱与回收站、未改写的正文/元数据、原文和已保存附件，不读取设置或推送密钥：
 
 ```bash
 export MAILFLARE_URL='https://你的邮箱域名'
@@ -183,7 +188,7 @@ Token 可在登录后的浏览器开发者工具 Application → Local Storage �
 
 ## 本地开发
 
-需要 Bun 1.4.4+ 与 Rust（`rust-toolchain.toml` 会自动装 target）。浏览器测试默认使用 `/usr/bin/chromium`，可通过 `CHROMIUM_PATH` 指定已有 Chrome/Chromium。集成测试使用 Node.js 22+，必须先完成 `bun run build`；所有 R2、Bark、Telegram 请求都由本地模拟服务接管。
+使用本地安装的新版 Bun 和 Node.js，并准备 Rust（`rust-toolchain.toml` 会自动装 target）。浏览器测试默认使用 `/usr/bin/chromium`，可通过 `CHROMIUM_PATH` 指定已有 Chrome/Chromium。运行 Node.js 集成测试前须完成 `bun run build`。所有 R2、Bark、Telegram 请求都由本地模拟服务接管。
 
 ```bash
 bun install --frozen-lockfile
@@ -196,10 +201,12 @@ bunx wrangler dev                # 另开一个终端起本地 Worker
 | 命令 | 用途 |
 |---|---|
 | `bun run build` | 完整构建（前端 + wasm） |
-| `bun run build:frontend` | 只构建前端 |
+| `bun run build:frontend` | 只构建前端（含图标与 manifest） |
+| `bun run icons` | 只生成 `public/` 下的图标与 manifest |
 | `bun run dev` | 前端监听重建 |
-| `bun run deploy` | 构建后部署 |
-| `bun run test` | Rust + TS + 列表竞态 + 真实浏览器安全与界面测试 |
+| `bun run deploy` | 准备 D1、构建并部署 |
+| `bun run check:d1` | 只读检查已初始化的线上 D1，可在构建前单独执行 |
+| `bun run test` | Rust、TS、列表竞态、D1 迁移和真实浏览器测试 |
 | `bun run check:migrations` | 用本地 D1 验证新库初始化、手动升级、结构检查及历史数据保留 |
 | `bun run check:integration` | 构建后用 Miniflare 验证收信、验证码、回收站、存储故障与通知重试 |
 | `bun run backup <新目录>` | 导出收件箱、回收站、原文及附件 |
@@ -212,7 +219,7 @@ bunx wrangler dev                # 另开一个终端起本地 Worker
 
 | 现象 | 原因 / 解决 |
 |---|---|
-| 部署报 `cargo: command not found` | 构建命令没用 `bun run build`（它才会装 Rust） |
+| 部署报 `cargo: command not found` | 将 Workers Builds 的 Build command 设为 `bun run build:cloud` |
 | 构建报 `pkg-config` / `openssl-sys` | 脚本已设 `OPENSSL_*_DIR`；仍失败说明镜像缺 libssl-dev |
 | 构建报 `externref table required` | 别把 `strip` 改回 `true`，会剥掉 `target_features` 段 |
 | 部署报找不到 D1 | `database_id` 还是全 0，或没绑 `DB` |
@@ -243,14 +250,15 @@ MailFlare/
 │   └── tests.rs               # 单元测试
 ├── web/
 │   ├── index.template.html    # HTML + CSS 模板
-│   └── src/                   # TypeScript 前端（11 个模块）
+│   └── src/                   # TypeScript 前端（18 个模块）
 ├── scripts/
 │   ├── build.sh               # 云端构建入口
 │   ├── build.ts               # TS → 内联进 public/index.html
+│   ├── generate-icons.ts      # 生成图标与 manifest
 │   └── check-render.ts        # 渲染安全自检
 ├── migrations/                # D1 建表 SQL（部署时自动执行）
 ├── wrangler.toml              # D1 / R2 / [assets] 绑定
-└── public/index.html          # 构建产物（已 gitignore）
+└── public/                    # 构建产物（已 gitignore）：index.html、图标、manifest
 ```
 
 ---

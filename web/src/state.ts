@@ -29,6 +29,15 @@ export interface AppState {
   selectedId: string | null;
   detail: EmailDetail | null;
   loadingList: boolean;
+  /** 列表加载失败时的错误文案；null 表示没有错误。 */
+  listError: string | null;
+  /**
+   * `items` 对应的筛选与搜索。
+   *
+   * 加载失败时据此判断屏幕上的旧列表还能不能留着：筛选或搜索已经变了，
+   * 旧列表就不再代表当前视图，继续显示会误导。
+   */
+  listKey: string;
   /** 切换筛选/搜索中：保留旧列表，只做轻微过渡，不出骨架屏。 */
   switching: boolean;
   loadingMore: boolean;
@@ -36,6 +45,8 @@ export interface AppState {
   search: string;
   /** 是否允许加载远程图片（默认禁止，防追踪像素）。 */
   allowRemoteImages: boolean;
+  /** 两种正文都有时，是否改用纯文本显示。 */
+  plainText: boolean;
 }
 
 export function createState(): AppState {
@@ -47,9 +58,12 @@ export function createState(): AppState {
     selectedId: null,
     detail: null,
     loadingList: false,
+    listError: null,
+    listKey: "",
     switching: false,
     loadingMore: false,
     search: "",
     allowRemoteImages: false,
+    plainText: false,
   };
 }

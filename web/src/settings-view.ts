@@ -4,7 +4,8 @@
 
 import type { SettingsPatch, SettingsView } from "./api-types.ts";
 import type { ApiClient } from "./api-client.ts";
-import { el, isMobile } from "./dom.ts";
+import { el, isMobile, prefersReducedMotion } from "./dom.ts";
+import { icon, type IconName } from "./icons.ts";
 import { confirmDialog } from "./ui.ts";
 
 export interface SettingsController {
@@ -57,6 +58,8 @@ export function createSettingsController(
   let saveVersion = 0;
   let baseline = "";
   let loaded = false;
+  /** 最近一次从服务端读到的设置；状态徽标要靠它区分「已设置」与「未填」。 */
+  let loadedSettings: SettingsView | null = null;
 
   const setDirty = (value: boolean): void => {
     dirty = value;
@@ -106,6 +109,165 @@ export function createSettingsController(
   };
   form().addEventListener("input", updateDirty);
   form().addEventListener("change", updateDirty);
+
+  // ---- 分区导航 ---------------------------------------------------------
+  // 分区是模板里的静态结构，导航只建一次；滚动时同步高亮当前分区。
+  const content = (): HTMLElement => el<HTMLElement>(".settings-content");
+  const sections = (): HTMLElement[] => [...view().querySelectorAll<HTMLElement>(".settings-section[data-title]")];
+
+  const setActiveChip = (id: string | null): void => {
+    for (const chip of el<HTMLElement>("#settings-nav").querySelectorAll<HTMLButtonElement>(".settings-chip")) {
+      const active = chip.dataset["target"] === id;
+      chip.classList.toggle("active", active);
+      if (active) chip.setAttribute("aria-current", "true");
+      else chip.removeAttribute("aria-current");
+    }
+  };
+
+  const buildNav = (): void => {
+    const bar = el<HTMLElement>("#settings-nav");
+    if (bar.childElementCount > 0) return;
+    for (const section of sections()) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "settings-chip";
+      chip.textContent = section.dataset["title"] ?? "";
+      chip.dataset["target"] = section.id;
+      chip.addEventListener("click", () => {
+        // scroll-margin-top 负责留出顶部间距。
+        section.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      });
+      bar.append(chip);
+    }
+  };
+
+  let scrollFrame = 0;
+  content().addEventListener("scroll", () => {
+    if (scrollFrame !== 0) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      const box = content();
+      const all = sections();
+      if (all.length === 0) return;
+      // 滚到底时最后一段可能永远到不了顶部，单独处理。
+      if (box.scrollTop + box.clientHeight >= box.scrollHeight - 2) {
+        setActiveChip(all[all.length - 1]!.id);
+        return;
+      }
+      const top = box.getBoundingClientRect().top;
+      let active = all[0]!.id;
+      for (const section of all) {
+        if (section.getBoundingClientRect().top - top <= 40) active = section.id;
+      }
+      setActiveChip(active);
+    });
+  }, { passive: true });
+
+  // ---- 分区状态徽标 -----------------------------------------------------
+  // 之前只能靠读 placeholder 判断「配了没有」，现在直接标在分区标题旁。
+  type Badge = { text: string; tone: "ok" | "warn" | "off" };
+
+  const setBadge = (name: string, badge: Badge | null): void => {
+    const node = view().querySelector<HTMLElement>(`[data-badge="${name}"]`);
+    if (!node) return;
+    node.hidden = badge === null;
+    node.className = `settings-badge${badge ? ` ${badge.tone}` : ""}`;
+    node.textContent = badge?.text ?? "";
+  };
+
+  /** 密钥输入框留空表示不改；只要原来设过或现在填了内容就算「已设置」。 */
+  const secretSet = (selector: string, flag: boolean): boolean =>
+    flag || text(selector).value.trim() !== "";
+
+  const updateBadges = (): void => {
+    const saved = loadedSettings;
+    if (!saved) return;
+
+    const custom = text("#site-logo").value.trim() !== "" || text("#site-background").value.trim() !== "";
+    setBadge("appearance", custom ? { text: "已自定义", tone: "ok" } : null);
+
+    // 后端：secret 非空即视为启用；前端还需要 Site Key 才能渲染挂件。
+    const siteKey = text("#ts-site-key").value.trim() !== "";
+    const secret = secretSet("#ts-secret", saved.turnstile_secret_set);
+    setBadge("security", secret && siteKey
+      ? { text: "人机验证已启用", tone: "ok" }
+      : secret || siteKey ? { text: "配置不完整", tone: "warn" } : { text: "未启用", tone: "off" });
+
+    // 后端：启用 Telegram 需 Token + Chat ID；启用 Bark 需 Device Key。
+    const telegram = check("#tg-enabled").checked
+      && secretSet("#tg-token", saved.telegram_bot_token_set)
+      && text("#tg-chat").value.trim() !== "";
+    const bark = check("#bark-enabled").checked && secretSet("#bark-key", saved.bark_device_key_set);
+    const channels = Number(telegram) + Number(bark);
+    setBadge("notify", channels > 0 ? { text: `${channels} 个渠道已启用`, tone: "ok" } : { text: "未启用", tone: "off" });
+
+    // 后端：R2 四项要么全空，要么全填。
+    const filled = [
+      text("#r2-account").value.trim() !== "",
+      secretSet("#r2-access-key", saved.r2_access_key_id_set),
+      secretSet("#r2-secret-key", saved.r2_secret_access_key_set),
+      text("#r2-bucket").value.trim() !== "",
+    ].filter(Boolean).length;
+    setBadge("storage", filled === 4
+      ? { text: "已配置", tone: "ok" }
+      : filled === 0 ? { text: "未配置", tone: "off" } : { text: "配置不完整", tone: "warn" });
+
+    const parts: string[] = [];
+    const blocked = parseList(area("#blocked-senders").value).length;
+    const allowed = parseList(area("#allowed-recipients").value).length;
+    if (blocked > 0) parts.push(`黑名单 ${blocked} 条`);
+    if (allowed > 0) parts.push(`白名单 ${allowed} 条`);
+    setBadge("filter", parts.length > 0 ? { text: parts.join(" · "), tone: "ok" } : null);
+  };
+
+  // ---- Logo / 背景预览 --------------------------------------------------
+  // 与后端 `safe_image_source` 同一套规则：https、站内单斜杠路径、data:image。
+  const safeImageSource = (value: string): boolean => {
+    const source = value.trim();
+    if (!source || source.length > 2048) return false;
+    if (/[\u0000-\u001f\u007f]/.test(source)) return false;
+    const lower = source.toLowerCase();
+    return lower.startsWith("data:image/")
+      || lower.startsWith("https://")
+      || (source.startsWith("/") && !source.startsWith("//"));
+  };
+
+  // 连续输入时旧的加载事件可能晚到，用版本号丢弃过期的结果。
+  const previewVersion = new Map<HTMLElement, number>();
+
+  const updatePreview = (selector: string, boxSelector: string, fallback: IconName): void => {
+    const box = el<HTMLElement>(boxSelector);
+    const value = text(selector).value.trim();
+    const version = (previewVersion.get(box) ?? 0) + 1;
+    previewVersion.set(box, version);
+    box.classList.remove("invalid");
+    if (!value) {
+      box.replaceChildren(icon(fallback));
+      return;
+    }
+    if (!safeImageSource(value)) {
+      box.classList.add("invalid");
+      box.replaceChildren(icon("alert"));
+      return;
+    }
+    const img = document.createElement("img");
+    img.alt = "";
+    img.addEventListener("error", () => {
+      if (previewVersion.get(box) !== version) return;
+      box.classList.add("invalid");
+      box.replaceChildren(icon("alert"));
+    });
+    img.src = value;
+    box.replaceChildren(img);
+  };
+
+  const refreshMeta = (): void => {
+    updateBadges();
+    updatePreview("#site-logo", "#site-logo-preview", "mail");
+    updatePreview("#site-background", "#site-background-preview", "image");
+  };
+  form().addEventListener("input", refreshMeta);
+  form().addEventListener("change", refreshMeta);
 
   // ---- 测试推送 ---------------------------------------------------------
   // 用独立按钮而不是表单提交：测试不应触发保存，也不该改动 dirty 状态。
@@ -368,10 +530,14 @@ export function createSettingsController(
         const config = await api.request<SettingsView>("/api/settings");
         if (request !== requestVersion) return;
         fill(config);
+        loadedSettings = config;
         loaded = true;
         baseline = JSON.stringify(collect());
         setDirty(false);
-        el<HTMLElement>(".settings-content").scrollTop = 0;
+        buildNav();
+        refreshMeta();
+        content().scrollTop = 0;
+        setActiveChip(sections()[0]?.id ?? null);
         show(true);
         afterOpen?.(config);
         void loadLastPush(request);
@@ -404,6 +570,7 @@ export function createSettingsController(
       confirming = false;
       loaded = false;
       baseline = "";
+      loadedSettings = null;
       setDirty(false);
       setControlsDisabled(false);
       el<HTMLButtonElement>("#settings-save").removeAttribute("aria-busy");
@@ -426,13 +593,15 @@ export function createSettingsController(
         });
         if (request !== saveVersion) return;
         fill(saved);
+        loadedSettings = saved;
         baseline = JSON.stringify(collect());
         setDirty(false);
+        refreshMeta();
         view().dispatchEvent(new CustomEvent("settings-saved", { bubbles: true }));
       } catch (error) {
         if (request !== saveVersion) return;
         errBox().textContent = error instanceof Error ? error.message : "保存失败";
-        el<HTMLElement>(".settings-content").scrollTo({ top: 0, behavior: "smooth" });
+        content().scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
       } finally {
         if (request === saveVersion) {
           saving = false;

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 interface DatabaseOptions {
   configPath?: string;
   local?: boolean;
+  readOnly?: boolean;
   persistTo?: string;
 }
 
@@ -63,6 +64,7 @@ export async function prepareDatabase(options: DatabaseOptions = {}): Promise<vo
     return name !== ledger && !name.startsWith("sqlite_") && !name.startsWith("_cf_");
   });
   if (existingTables.length === 0) {
+    if (options.readOnly) throw new Error("数据库尚未初始化，请运行 bun run deploy");
     console.log("    空数据库，使用 0001 初始化完整表结构");
     run(["d1", "migrations", "apply", ...target]);
     schema = inspect();
@@ -80,8 +82,11 @@ export async function prepareDatabase(options: DatabaseOptions = {}): Promise<vo
   const emailColumns = schema[tables.indexOf("emails") + 1]!;
   for (const name of ["push_status", "otp_code"]) {
     const column = emailColumns.find(column => column["name"] === name)!;
-    if (String(column["type"]).toUpperCase() !== "TEXT" || column["notnull"] !== 0 || column["dflt_value"] !== null || column["pk"] !== 0) {
-      throw new Error(`emails.${name} 必须为可空 TEXT 且无默认值，Worker 未发布`);
+    const defaultValue = column["dflt_value"];
+    const defaultsToNull = defaultValue === null
+      || (typeof defaultValue === "string" && /^NULL$/i.test(defaultValue.trim()));
+    if (String(column["type"]).trim().toUpperCase() !== "TEXT" || column["notnull"] !== 0 || !defaultsToNull || column["pk"] !== 0) {
+      throw new Error(`emails.${name} 必须为可空 TEXT，默认值须省略或为 NULL，且不能是主键。实际列定义为 ${JSON.stringify(column)}。Worker 未发布`);
     }
   }
   const indexes = schema[tables.length + 1]!;

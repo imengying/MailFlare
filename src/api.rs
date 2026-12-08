@@ -314,7 +314,8 @@ async fn login(req: &mut Request, ctx: &ApiCtx<'_>) -> AppResult<Response> {
 struct ListResponse {
     items: Vec<db::EmailSummary>,
     next_cursor: Option<String>,
-    unread: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unread: Option<i64>,
 }
 
 /// 解析游标 `"{created_at}_{id}"`。
@@ -354,6 +355,7 @@ async fn list_emails(req: &Request, ctx: &ApiCtx<'_>) -> AppResult<Response> {
         &db,
         &ListQuery {
             unread_only,
+            include_unread_count: query_param(&url, "include_unread").as_deref() != Some("0"),
             trash: query_param(&url, "filter").as_deref() == Some("trash"),
             cursor,
             limit,

@@ -16,9 +16,8 @@ workers_dev = true
 preview_urls = false
 
 # 云端构建入口。控制台填：
-#   Build command:   bun run build
+#   Build command:   bun run build:cloud
 #   Deploy command:  bun run deploy
-#   Build variable:  BUN_VERSION=1.4.4
 [build]
 command = "bash scripts/build.sh"
 

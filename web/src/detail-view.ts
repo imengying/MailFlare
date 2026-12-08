@@ -5,18 +5,23 @@
  * 这里负责组装 DOM 与交互。
  */
 
-import type { EmailDetail } from "./api-types.ts";
+import type { AttachmentMeta, EmailDetail } from "./api-types.ts";
 import { create, formatSize } from "./dom.ts";
-import { icon } from "./icons.ts";
+import { icon, type IconName } from "./icons.ts";
 import { buildSrcdoc, hasRemoteImages } from "./mail-render.ts";
 import type { AppState } from "./state.ts";
 import { senderInitial, senderTone } from "./sender.ts";
-import { copyText, emptyState } from "./ui.ts";
+import { copyText, emptyState, toast } from "./ui.ts";
+import { buildZip, safeFileName } from "./zip.ts";
 
 export interface DetailHandlers {
   onBack(): void;
   /** 用户点了「显示图片」。 */
   onAllowImages(): void;
+  /** 在 HTML 与纯文本之间切换。 */
+  onTogglePlainText(): void;
+  /** 重新拉取列表与当前邮件；传入按钮以便做转圈与禁用。 */
+  onRefresh(button: HTMLButtonElement): void;
   /** 标为未读。 */
   onMarkUnread(id: string): void;
   /** 删除。 */
@@ -148,6 +153,12 @@ function buildActions(detail: EmailDetail, handlers: DetailHandlers): HTMLElemen
   back.addEventListener("click", handlers.onBack);
   toolbar.append(back, actions);
 
+  // 手机上列表工具栏整条隐藏，刷新并到详情操作栏里。
+  const refresh = create("button", { className: "btn sm ghost icon-btn detail-refresh", type: "button", ariaLabel: "刷新邮件", title: "刷新邮件" });
+  refresh.append(icon("refresh"));
+  refresh.addEventListener("click", () => handlers.onRefresh(refresh));
+  actions.append(refresh);
+
   const deleteLabel = detail.deleted_at !== null ? "彻底删除" : "删除";
   const deleteBtn = create("button", { className: `btn sm ghost danger${detail.deleted_at === null ? " compact-action" : ""}`, type: "button", ariaLabel: deleteLabel, title: deleteLabel });
   deleteBtn.append(icon("trash"), create("span", { className: "action-label", textContent: deleteLabel }));
@@ -177,7 +188,7 @@ function buildActions(detail: EmailDetail, handlers: DetailHandlers): HTMLElemen
   return toolbar;
 }
 
-/** 渲染正文与附件（可重复调用，用于放开图片后重绘）。 */
+/** 渲染正文与附件（可重复调用，用于放开图片或切换正文后重绘）。 */
 export function renderDetailBody(state: AppState, handlers: DetailHandlers): void {
   const detail = state.detail;
   const pane = document.querySelector<HTMLElement>("#detail-pane");
@@ -198,8 +209,23 @@ function buildBody(state: AppState, handlers: DetailHandlers): HTMLElement {
   const box = create("div", { className: "body-scroll" });
   if (!detail) return box;
 
+  // 两种正文都有时给一个切换：HTML 排版在暗色下可能看不清，纯文本更稳。
+  const both = detail.html_body !== "" && detail.text_body !== "";
+  if (both) {
+    const switcher = create("div", { className: "view-switch", role: "group", ariaLabel: "正文显示方式" });
+    for (const [label, plain] of [["HTML", false], ["纯文本", true]] as const) {
+      const button = create("button", { type: "button", textContent: label });
+      button.setAttribute("aria-pressed", String(state.plainText === plain));
+      button.addEventListener("click", () => {
+        if (state.plainText !== plain) handlers.onTogglePlainText();
+      });
+      switcher.append(button);
+    }
+    box.append(switcher);
+  }
+
   // 默认就是 HTML；没有 HTML 的邮件（纯文本信、解析失败）才退回纯文本。
-  if (detail.html_body) {
+  if (detail.html_body && !state.plainText) {
     if (!state.allowRemoteImages && hasRemoteImages(detail.html_body)) {
       box.append(buildImageBar(handlers));
     }
@@ -303,6 +329,72 @@ function fitIframe(iframe: HTMLIFrameElement): void {
   }
 }
 
+/** 附件类型归类：决定图标与配色。 */
+type AttachmentKind = "image" | "archive" | "text" | "media" | "file";
+
+function attachmentKind(file: AttachmentMeta): AttachmentKind {
+  const type = file.content_type.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("audio/") || type.startsWith("video/")) return "media";
+  const ext = /\.([a-z0-9]+)$/i.exec(file.filename)?.[1]?.toLowerCase() ?? "";
+  if (["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz"].includes(ext)) return "archive";
+  if (type.startsWith("text/") || ["txt", "md", "csv", "log", "json", "xml", "yml", "yaml"].includes(ext)) return "text";
+  return "file";
+}
+
+const KIND_ICON: Record<AttachmentKind, IconName> = {
+  image: "image",
+  archive: "archive",
+  text: "file-text",
+  media: "media",
+  file: "file",
+};
+
+/** 图片附件在页面内直接展开预览。 */
+function buildPreview(file: AttachmentMeta, url: string): HTMLElement {
+  const box = create("div", { className: "att-preview" });
+  const img = create("img", { alt: `附件预览：${file.filename || "图片"}`, src: url, loading: "lazy" });
+  // 下载票据可能已过期，或图片本身损坏：收起预览，不留一块破图。
+  img.addEventListener("error", () => {
+    box.replaceChildren(create("span", { className: "att-preview-note", textContent: "预览加载失败，可下载后查看" }));
+  });
+  box.append(img);
+  return box;
+}
+
+/** 把全部可下载附件打成一个 ZIP。 */
+async function downloadAll(detail: EmailDetail, button: HTMLButtonElement): Promise<void> {
+  const urlByIndex = new Map(detail.attachment_urls.map((entry) => [entry.index, entry.url]));
+  const files = detail.attachments.filter((att) => !att.inline && urlByIndex.has(att.index));
+  if (files.length === 0) return;
+
+  const label = create("span", { textContent: "打包下载" });
+  button.disabled = true;
+  button.replaceChildren(icon("refresh"), create("span", { textContent: "打包中…" }));
+
+  try {
+    const entries = [];
+    for (const file of files) {
+      const response = await fetch(urlByIndex.get(file.index)!);
+      if (!response.ok) throw new Error(`「${file.filename || "附件"}」下载失败（HTTP ${response.status}）`);
+      entries.push({ name: safeFileName(file.filename, `附件-${file.index}`), data: new Uint8Array(await response.arrayBuffer()) });
+    }
+    const link = create("a", { href: URL.createObjectURL(buildZip(entries)) });
+    link.download = `${safeFileName(detail.subject || "邮件", "邮件")}-附件.zip`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    // 立即 revoke 会让部分浏览器来不及开始下载，延后释放。
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    toast(`已打包 ${entries.length} 个附件`);
+  } catch (error) {
+    toast(error instanceof Error ? error.message : "打包失败，请逐个下载");
+  } finally {
+    button.disabled = false;
+    button.replaceChildren(icon("archive"), label);
+  }
+}
+
 /** 附件列表（不含内联资源）。 */
 function buildAttachments(detail: EmailDetail): HTMLElement[] {
   const files = detail.attachments.filter((att) => !att.inline);
@@ -310,26 +402,53 @@ function buildAttachments(detail: EmailDetail): HTMLElement[] {
 
   const urlByIndex = new Map(detail.attachment_urls.map((entry) => [entry.index, entry.url]));
   const section = create("section", { className: "attachments", ariaLabel: "邮件附件" });
+  const head = create("div", { className: "attachments-head" });
   const heading = create("h2", { className: "section-label", textContent: `附件 · ${files.length}` });
   heading.prepend(icon("paperclip"));
+  head.append(heading);
+  const downloadable = files.filter((file) => urlByIndex.has(file.index)).length;
+  if (downloadable > 1) {
+    const all = create("button", { className: "btn sm ghost", type: "button" });
+    all.append(icon("archive"), create("span", { textContent: "打包下载" }));
+    all.addEventListener("click", () => {
+      void downloadAll(detail, all);
+    });
+    head.append(all);
+  }
   const list = create("div", { className: "attachment-list" });
-  section.append(heading, list);
+  section.append(head, list);
 
   for (const file of files) {
     const url = urlByIndex.get(file.index);
+    const kind = attachmentKind(file);
     const node = create("div", { className: `att${url ? "" : " missing"}` });
+    const main = create("div", { className: "att-main" });
     const name = file.filename || "附件";
     const info = create("div", { className: "att-info" });
     info.append(
       create("span", { className: "name", textContent: name, title: name }),
       create("span", { className: "size", textContent: formatSize(file.size) }),
     );
-    node.append(icon("paperclip"));
+    main.append(icon(KIND_ICON[kind], `icon tone-${kind}`));
     if (url) {
       const link = create("a", { href: url, title: `下载 ${name}` });
       link.setAttribute("download", name);
       link.append(info);
-      node.append(link);
+      main.append(link);
+      if (kind === "image") {
+        const toggle = create("button", { className: "btn ghost att-action", type: "button", ariaLabel: `预览 ${name}`, title: "预览", ariaExpanded: "false" });
+        toggle.append(icon("eye"));
+        const preview = buildPreview(file, url);
+        preview.hidden = true;
+        toggle.addEventListener("click", () => {
+          preview.hidden = !preview.hidden;
+          toggle.setAttribute("aria-expanded", String(!preview.hidden));
+        });
+        main.append(toggle);
+        node.append(main, preview);
+      } else {
+        node.append(main);
+      }
     } else {
       const explanation = detail.original_url && detail.storage_status !== "purging"
         ? "暂时无法单独下载，可通过「导出原文」查看附件。"
@@ -338,7 +457,8 @@ function buildAttachments(detail: EmailDetail): HTMLElement[] {
         create("span", { className: "attachment-status", textContent: "未保存", title: explanation }),
         create("span", { className: "attachment-help", textContent: explanation }),
       );
-      node.append(info);
+      main.append(info);
+      node.append(main);
     }
     list.append(node);
   }

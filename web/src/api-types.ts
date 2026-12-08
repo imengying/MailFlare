@@ -60,7 +60,7 @@ export interface EmailList {
   /** 下一页游标；为 null 表示已到末页。 */
   readonly next_cursor: string | null;
   /** 未读总数。 */
-  readonly unread: number;
+  readonly unread?: number;
 }
 
 /** 附件下载地址，对应 Rust 的 `AttachmentUrl`。 */

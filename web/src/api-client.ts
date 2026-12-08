@@ -25,6 +25,7 @@ export interface ApiOptions {
   readonly method?: "GET" | "POST" | "PUT" | "DELETE";
   /** 会被 JSON 序列化后作为请求体。 */
   readonly body?: unknown;
+  readonly signal?: AbortSignal;
 }
 
 export interface ApiClient {
@@ -53,14 +54,16 @@ export function createApi(onUnauthorized: () => void): ApiClient {
   };
 
   const doFetch = async (path: string, options: ApiOptions = {}): Promise<Response> => {
-    const { method = "GET", body } = options;
+    const { method = "GET", body, signal } = options;
     try {
       return await fetch(path, {
         method,
+        ...(signal ? { signal } : {}),
         headers: authHeaders(body === undefined ? undefined : { "Content-Type": "application/json" }),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw error;
       // fetch 只有在网络层失败时才 reject；HTTP 错误码不会走这里。
       throw new ApiError("网络异常，请检查连接", 0);
     }
@@ -88,6 +91,7 @@ export function createApi(onUnauthorized: () => void): ApiClient {
 
     async raw(path: string, options?: ApiOptions): Promise<Response> {
       const resp = await doFetch(path, options);
+      options?.signal?.throwIfAborted();
       checkUnauthorized(resp);
       if (!resp.ok) {
         throw new ApiError(`请求失败（HTTP ${resp.status}）`, resp.status);
@@ -97,6 +101,7 @@ export function createApi(onUnauthorized: () => void): ApiClient {
 
     async request<T>(path: string, options?: ApiOptions): Promise<T> {
       const resp = await doFetch(path, options);
+      options?.signal?.throwIfAborted();
       checkUnauthorized(resp);
 
       // 空响应体（如 204）直接当成功处理，避免 JSON 解析抛错。

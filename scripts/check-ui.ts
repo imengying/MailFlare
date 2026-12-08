@@ -7,6 +7,8 @@ const browser = await chromium.launch({ executablePath: process.env["CHROMIUM_PA
 const html = await Bun.file("public/index.html").text();
 const email = { id: "demo", sender: "Sender <sender@example.test>", recipient: "account-notifications+november@long-subdomain.example.test", subject: "界面测试邮件：这是一封包含较长标题和完整收件地址的通知", preview: "这是一段很长的广告正文预览，不应挤占收件地址的空间。".repeat(8), is_read: false, created_at: Date.now(), attachment_count: 2, message_id: "demo@example.test", text_body: "hello", html_body: "", attachments: [], attachment_urls: [], otp_code: null as string | null, push_status: null, raw_key: "mail/demo/original.eml", original_url: "/api/originals/demo?token=local", storage_status: "complete", deleted_at: null as number | null };
 let oldSearch: Route | undefined;
+/** 模板 head 引用的静态资源；路由里统一给空响应。 */
+const STATIC_ASSETS = new Set(["/favicon.svg", "/icon-192.png", "/apple-touch-icon.png", "/manifest.webmanifest"]);
 email.html_body = '<p>hello</p><img src="https://tracker.test/ui-pixel">';
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
@@ -20,6 +22,8 @@ try {
     const ok = (data: unknown) => route.fulfill({ json: { ok: true, data } });
     if (url.href === "https://tracker.test/ui-pixel") { imageRequests += 1; return route.abort(); }
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
+    // 模板 head 里的图标与 manifest：直接返回空内容，测试不关心它们的实际字节。
+    if (STATIC_ASSETS.has(url.pathname)) return route.fulfill({ status: 204, body: "" });
     if (url.pathname === "/api/settings/last-push") return ok({ last_push: null });
     if (url.pathname === "/api/auth/session") return ok({ authenticated: true });
     if (url.pathname === "/api/auth/config") return ok({ site_name: "MailFlare", site_logo: "", site_background: "", turnstile_required: false });
@@ -178,6 +182,8 @@ try {
   await login.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
+    // 模板 head 里的图标与 manifest：直接返回空内容，测试不关心它们的实际字节。
+    if (STATIC_ASSETS.has(url.pathname)) return route.fulfill({ status: 204, body: "" });
     if (url.pathname === "/api/auth/config") return route.fulfill({ json: { ok: true, data: { site_name: "MailFlare", site_logo: "", site_background: "", turnstile_required: true, turnstile_site_key: "test-site-key" } } });
     if (url.pathname === "/api/auth/login") {
       submittedTokens.push((route.request().postDataJSON() as { turnstile_token: string }).turnstile_token);

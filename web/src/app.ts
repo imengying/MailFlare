@@ -10,17 +10,21 @@ import { ListLoader } from "./list-loader.ts";
 import { ApiError, createApi } from "./api-client.ts";
 import { MailNavigation, type MailRoute } from "./navigation.ts";
 import { renderDetail, renderDetailBody, renderDetailError, renderDetailLoading } from "./detail-view.ts";
-import { mountIcons } from "./icons.ts";
+import { icon, mountIcons } from "./icons.ts";
 import { el, isMobile, prefersDark } from "./dom.ts";
 import { renderList } from "./list-view.ts";
 import { createSettingsController } from "./settings-view.ts";
 import { applyLoginBackground, applySiteIdentity, setUnreadTitle } from "./site-theme.ts";
+import { applyDensity, applyTheme, densityPreference, setDensity, setThemePreference, themePreference, watchSystemTheme } from "./prefs.ts";
 import { createState, type Filter } from "./state.ts";
 import { mountTurnstile, noopWidget, type TurnstileWidget } from "./turnstile.ts";
 import { confirmDialog, dismissToast, renderDetailEmpty, toast } from "./ui.ts";
 
 const state = createState();
-const api = createApi(() => showLogin());
+// 启动阶段的 401 交给 boot()：登录页要等外观配置回来再显示，
+// 否则自定义站点名 / Logo 会先闪一下默认值。
+let booting = true;
+const api = createApi(() => { if (!booting) showLogin(); });
 
 let turnstile: TurnstileWidget = noopWidget();
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -39,6 +43,7 @@ function invalidateList(): void {
   listRequest += 1;
   listLoader.invalidate();
   state.loadingList = state.loadingMore = state.switching = false;
+  state.listError = null;
 }
 function listTitle(): string { return state.filter === "trash" ? "回收站" : state.filter === "unread" ? "未读邮件" : "全部邮件"; }
 let settingsReturn: { filter: Filter; mobileShowing: boolean } = {
@@ -69,7 +74,9 @@ function setSidebarOpen(open: boolean): void {
   if (visible) {
     sidebar.querySelector<HTMLButtonElement>(".nav-item.active")?.focus({ preventScroll: true });
   } else if (wasOpen && isMobile()) {
-    el<HTMLButtonElement>("#toggle-sidebar").focus({ preventScroll: true });
+    // 设置页没有列表工具栏，焦点还给设置页自己的菜单键。
+    const target = settings.isOpen() ? "#settings-menu" : "#toggle-sidebar";
+    el<HTMLButtonElement>(target).focus({ preventScroll: true });
   }
 }
 
@@ -198,7 +205,21 @@ async function loadList(
     if (!data || request !== listRequest) return;
     state.items = reset ? data.items : [...state.items, ...data.items];
     state.nextCursor = data.next_cursor;
-    state.unread = data.unread;
+    state.unread = data.unread ?? state.unread;
+    state.listError = null;
+    state.listKey = `${state.filter}|${state.search}`;
+  } catch (error) {
+    // 加载失败不能显示成「收件箱是空的」，要给出错误态和重试入口。
+    // 屏幕上残留的旧列表若属于别的筛选/搜索，同样不能留着误导人。
+    // 加载更多失败则保留已有列表，只用 toast 提示。
+    const stale = state.listKey !== `${state.filter}|${state.search}`;
+    if (request === listRequest && reset && (state.items.length === 0 || stale)) {
+      state.items = [];
+      state.nextCursor = null;
+      state.listError = errorMessage(error);
+      return;
+    }
+    throw error;
   } finally {
     if (request === listRequest) {
       state.loadingList = false;
@@ -219,6 +240,16 @@ const listHandlers = {
     if (cursor !== null && !state.loadingMore && !state.loadingList && !state.switching) {
       void loadList({ cursor }).catch((error: unknown) => toast(errorMessage(error)));
     }
+  },
+  onRetry: (): void => {
+    if (state.loadingList || state.switching) return;
+    void loadList({ reset: true }).catch((error: unknown) => toast(errorMessage(error)));
+  },
+  onMarkRead: (id: string): void => {
+    void markRead(id);
+  },
+  onDelete: (id: string): void => {
+    void deleteEmail(id);
   },
 };
 
@@ -241,6 +272,7 @@ async function openEmail(id: string, focusList = false, updateHistory = true): P
   state.selectedId = id;
   state.detail = null;
   state.allowRemoteImages = false;
+  state.plainText = false;
   el<HTMLElement>("#app-view").classList.add("showing");
   renderList(state, listHandlers);
   if (focusList && !isMobile()) focusSelectedMail();
@@ -275,6 +307,13 @@ const detailHandlers = {
     state.allowRemoteImages = true;
     renderDetailBody(state, detailHandlers);
   },
+  onTogglePlainText(): void {
+    state.plainText = !state.plainText;
+    renderDetailBody(state, detailHandlers);
+  },
+  onRefresh(button: HTMLButtonElement): void {
+    void refreshAll(button);
+  },
   onMarkUnread(id: string): void {
     void markUnread(id);
   },
@@ -283,6 +322,38 @@ const detailHandlers = {
     void deleteEmail(id);
   },
 };
+
+async function refreshAll(button: HTMLButtonElement): Promise<void> {
+  if (settings.isOpen() && !(await settings.close())) return;
+  button.disabled = true;
+  button.classList.add("is-spinning");
+  try {
+    await loadList({ reset: true });
+    toast("已刷新");
+    if (state.selectedId !== null) await openEmail(state.selectedId);
+  } catch (error) {
+    toast(errorMessage(error));
+  } finally {
+    button.disabled = false;
+    button.classList.remove("is-spinning");
+  }
+}
+
+/** 列表行里的「标为已读」；详情页只提供反向的「标为未读」。 */
+async function markRead(id: string): Promise<void> {
+  const item = state.items.find((it) => it.id === id);
+  if (!item || item.is_read) return;
+  try {
+    await api.request(`/api/emails/${encodeURIComponent(id)}/read`, { method: "POST" });
+    if (!api.getToken()) return;
+    invalidateList();
+    item.is_read = true;
+    state.unread = Math.max(0, state.unread - 1);
+    renderList(state, listHandlers);
+  } catch (error) {
+    toast(errorMessage(error));
+  }
+}
 
 async function markUnread(id: string): Promise<void> {
   try {
@@ -307,23 +378,27 @@ async function markUnread(id: string): Promise<void> {
 }
 
 async function deleteEmail(id: string): Promise<void> {
-  const detail = state.detail;
-  if (!detail || detail.id !== id || mailMutations.has(id) || (detail.deleted_at !== null && detail.storage_status === "pending")) return;
+  // 详情页正开着这封邮件时以详情为准（是否在回收站、附件是否恢复完）；
+  // 从列表行直接删的邮件不在回收站，固定走「移入回收站」。
+  const open = state.detail?.id === id ? state.detail : null;
+  const trashed = open !== null && open.deleted_at !== null;
+  const restoring = trashed && open.storage_status === "pending";
+  if (restoring || mailMutations.has(id)) return;
   mailMutations.add(id);
   const request = detailRequest;
 
   try {
-    const purge = detail.deleted_at !== null;
-    if (purge) {
-      const confirmed = await confirmDialog("彻底删除这封邮件？", `「${detail.subject || "无主题"}」的正文、原文与附件将永久删除，无法恢复。`, "彻底删除");
+    if (trashed) {
+      const confirmed = await confirmDialog("彻底删除这封邮件？", `「${open?.subject || "无主题"}」的正文、原文与附件将永久删除，无法恢复。`, "彻底删除");
       if (!confirmed || state.detail?.id !== id || request !== detailRequest) return;
     }
 
     const index = state.items.findIndex((item) => item.id === id);
-    await api.request(`/api/emails/${encodeURIComponent(id)}${purge ? "/purge" : ""}`, { method: "DELETE" });
+    await api.request(`/api/emails/${encodeURIComponent(id)}${trashed ? "/purge" : ""}`, { method: "DELETE" });
     if (!api.getToken()) return;
     invalidateList();
-    if (request === detailRequest) {
+    // 只有详情页正开着这封邮件时才动详情区；从列表行直接删的，保持当前阅读位置。
+    if (request === detailRequest && state.detail?.id === id) {
       detailRequest += 1;
       state.items = state.items.filter((it) => it.id !== id);
       state.detail = null;
@@ -336,21 +411,23 @@ async function deleteEmail(id: string): Promise<void> {
         closeDetail();
       }
     }
-    toast(purge ? "已彻底删除" : "已移入回收站", 2400,
-      purge ? undefined : { label: "撤销", onClick: () => restoreEmail(id, true) });
+    // 从列表行删的邮件没有被打开过，撤销时不该把详情区切走。
+    toast(trashed ? "已彻底删除" : "已移入回收站", 2400,
+      trashed ? undefined : { label: "撤销", onClick: () => restoreEmail(id, open !== null, open === null) });
     await loadList({ reset: true, silent: true });
   } catch (error) {
     toast(errorMessage(error));
   } finally { mailMutations.delete(id); }
 }
 
-async function restoreEmail(id: string, reopen = false): Promise<void> {
+async function restoreEmail(id: string, reopen = false, keepDetail = false): Promise<void> {
   const request = detailRequest;
   try {
     await api.request(`/api/emails/${encodeURIComponent(id)}/restore`, { method: "POST" });
     if (!api.getToken()) return;
     const sameView = request === detailRequest && !settings.isOpen();
-    if (sameView && !reopen) {
+    // 详情页的「恢复」回到列表；列表行删除后的撤销保持正在读的那封不动。
+    if (sameView && !reopen && !keepDetail) {
       closeDetail();
     }
     await loadList({ reset: true, silent: true });
@@ -500,10 +577,21 @@ async function pollOnce(): Promise<void> {
     // 按服务端分页上限取回已加载数量，避免滚动多页后被轮询截断。
     const data = await listLoader.load(api, state.filter, state.search, Math.max(state.items.length, 20));
     if (!data || request !== listRequest) return;
+    // 先比较再赋值：整表重绘会吞掉「按下」和「抬起」之间的一次点击，
+    // 数据没变就不碰 DOM。
+    const previous = state.items;
+    const unchanged = state.nextCursor === data.next_cursor
+      && state.unread === data.unread
+      && previous.length === data.items.length
+      && previous.every((item, index) => {
+        const next = data.items[index];
+        return next !== undefined && next.id === item.id && next.is_read === item.is_read;
+      });
     state.items = data.items;
     state.nextCursor = data.next_cursor;
-    state.unread = data.unread;
-    renderList(state, listHandlers);
+    state.unread = data.unread ?? state.unread;
+    state.listError = null;
+    if (!unchanged) renderList(state, listHandlers);
   } catch { /* 短暂网络错误不打断阅读。 */ }
 }
 
@@ -542,6 +630,32 @@ async function changeFilter(button: HTMLElement): Promise<void> {
 function bindEvents(): void {
   el<HTMLFormElement>("#login-form").addEventListener("submit", (event) => {
     void handleLogin(event);
+  });
+
+  // 显示 / 隐藏密码：只切换 type，不改值，也不影响表单校验。
+  el<HTMLButtonElement>("#password-toggle").addEventListener("click", () => {
+    const input = el<HTMLInputElement>("#password");
+    const shown = input.type === "text";
+    input.type = shown ? "password" : "text";
+    const button = el<HTMLButtonElement>("#password-toggle");
+    button.setAttribute("aria-pressed", String(!shown));
+    button.setAttribute("aria-label", shown ? "显示密码" : "隐藏密码");
+    button.replaceChildren(icon(shown ? "eye" : "eye-off"));
+  });
+
+  // 主题与密度只影响本机显示，循环切换后立即生效。
+  el<HTMLButtonElement>("#toggle-theme").addEventListener("click", () => {
+    const order = ["system", "light", "dark"] as const;
+    const next = order[(order.indexOf(themePreference()) + 1) % order.length]!;
+    setThemePreference(next);
+    syncPrefLabels();
+    toast(`主题：${{ system: "跟随系统", light: "浅色", dark: "深色" }[next]}`);
+  });
+  el<HTMLButtonElement>("#toggle-density").addEventListener("click", () => {
+    const next = densityPreference() === "compact" ? "comfortable" : "compact";
+    setDensity(next);
+    syncPrefLabels();
+    toast(`列表密度：${next === "compact" ? "紧凑" : "标准"}`);
   });
 
   el<HTMLFormElement>("#settings-form").addEventListener("submit", (event) => {
@@ -596,22 +710,7 @@ function bindEvents(): void {
   });
 
   el<HTMLButtonElement>("#refresh").addEventListener("click", (event) => {
-    const button = event.currentTarget as HTMLButtonElement;
-    void (async () => {
-      if (settings.isOpen() && !(await settings.close())) return;
-      button.disabled = true;
-      button.classList.add("is-spinning");
-      try {
-        await loadList({ reset: true });
-        toast("已刷新");
-        if (state.selectedId !== null) await openEmail(state.selectedId);
-      } catch (error) {
-        toast(errorMessage(error));
-      } finally {
-        button.disabled = false;
-        button.classList.remove("is-spinning");
-      }
-    })();
+    void refreshAll(event.currentTarget as HTMLButtonElement);
   });
 
   el<HTMLInputElement>("#search").addEventListener("input", (event) => {
@@ -631,6 +730,7 @@ function bindEvents(): void {
   el<HTMLElement>("#toggle-sidebar").addEventListener("click", () => {
     setSidebarOpen(!el<HTMLElement>("#sidebar").classList.contains("open"));
   });
+  el<HTMLElement>("#sidebar-close").addEventListener("click", () => setSidebarOpen(false));
   el<HTMLElement>("#sidebar-backdrop").addEventListener("click", () => setSidebarOpen(false));
   window.matchMedia("(max-width: 860px)").addEventListener("change", () => setSidebarOpen(false));
 
@@ -677,13 +777,18 @@ function bindEvents(): void {
 // ===========================================================================
 
 async function boot(): Promise<void> {
+  applyTheme();
+  applyDensity();
+  watchSystemTheme();
   mountIcons();
   renderDetailEmpty();
   bindEvents();
+  syncPrefLabels();
 
   if (api.getToken()) {
     try {
       await api.request<SessionResult>("/api/auth/session");
+      booting = false;
       await enterApp();
       return;
     } catch {
@@ -691,8 +796,22 @@ async function boot(): Promise<void> {
     }
   }
 
-  showLogin();
+  // 先拿外观配置再显示登录页：品牌在配置回来之前是隐藏的，不会闪默认名。
   await initLoginPage();
+  booting = false;
+  showLogin();
+}
+
+/** 把当前主题与密度写进侧栏按钮的提示与名称。 */
+function syncPrefLabels(): void {
+  const theme = { system: "跟随系统", light: "浅色", dark: "深色" }[themePreference()];
+  const density = densityPreference() === "compact" ? "紧凑" : "标准";
+  const themeButton = el<HTMLButtonElement>("#toggle-theme");
+  themeButton.title = `主题：${theme}（点击切换）`;
+  themeButton.setAttribute("aria-label", `切换主题，当前：${theme}`);
+  const densityButton = el<HTMLButtonElement>("#toggle-density");
+  densityButton.title = `列表密度：${density}（点击切换）`;
+  densityButton.setAttribute("aria-label", `切换列表密度，当前：${density}`);
 }
 
 void boot();

@@ -4,10 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac } from 'node:crypto';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import type { EmailDetail, EmailList, OkEnvelope } from '../web/src/api-types.ts';
+
 const root = process.cwd();
 const secret = 'local-integration-secret-only';
-const objects = new Map();
-const calls = [];
+type PushPayload = { title?: string; text?: string };
+type OutboundCall = { method: string; url: string; payload?: PushPayload };
+const objects = new Map<string, Buffer>();
+const calls: OutboundCall[] = [];
 let failAttachment = false;
 let failDelete = false;
 let barkFailures = 0;
@@ -19,7 +23,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
   d1Databases: ['DB'], unsafeTriggerHandlers: true,
   outboundService: async request => {
     const url = new URL(request.url);
-    const call = { method: request.method, url: request.url };
+    const call: OutboundCall = { method: request.method, url: request.url };
     calls.push(call);
     if (url.hostname.endsWith('.r2.cloudflarestorage.com')) {
       if (request.method === 'PUT') {
@@ -32,15 +36,18 @@ const mf = new Miniflare(convertV4MiniflareOptions({
         objects.delete(url.pathname);
         return new Response(null, {status: 204});
       }
-      if (request.method === 'GET') return objects.has(url.pathname) ? new Response(objects.get(url.pathname)) : new Response(null, {status: 404});
+      if (request.method === 'GET') {
+        const object = objects.get(url.pathname);
+        return object ? new Response(Uint8Array.from(object)) : new Response(null, { status: 404 });
+      }
     }
     if (url.hostname === 'api.day.app') {
-      call.payload = await request.json();
+      call.payload = await request.json() as PushPayload;
       if (barkFailures-- > 0) return Response.json({code:500,message:'temporary failure'}, {status:500});
       return Response.json({code:200});
     }
     if (url.hostname === 'api.telegram.org') {
-      call.payload = await request.json();
+      call.payload = await request.json() as PushPayload;
       return Response.json({ok:true,result:{message_id:1}});
     }
     throw new Error(`Unexpected outbound request: ${url.origin}`);
@@ -52,29 +59,62 @@ function jwt(scope = 'api', sub = 'local') {
   return `${unsigned}.${createHmac('sha256',secret).update(unsigned).digest('base64url')}`;
 }
 const authorization = `Bearer ${jwt()}`;
-async function request(path, options={}) { return mf.dispatchFetch(`https://mailflare.test${path}`, { ...options, headers: { authorization, ...options.headers } }); }
-async function data(path, options={}) { const response = await request(path,options); const result=await response.json(); assert.equal(response.status,200,JSON.stringify(result)); assert.equal(result.ok,true); return result.data; }
-const settings = {r2_account_id:'test',r2_access_key_id:'local',r2_secret_access_key:'local-secret',r2_bucket:'mail',telegram_enabled:false,bark_enabled:false};
+async function request(path: string, options: { method?: string; body?: string; headers?: Record<string, string> } = {}) {
+  const headers = new Headers(options.headers);
+  if (!headers.has('authorization')) headers.set('authorization', authorization);
+  return mf.dispatchFetch(`https://mailflare.test${path}`, { ...options, headers: Object.fromEntries(headers) });
+}
+
+async function data(path: '/api/emails' | `/api/emails?${string}`): Promise<EmailList>;
+async function data(path: string, options?: Parameters<typeof request>[1]): Promise<EmailDetail>;
+async function data(path: string, options?: Parameters<typeof request>[1]): Promise<EmailList | EmailDetail> {
+  const response = await request(path, options);
+  const result = await response.json() as OkEnvelope<EmailList | EmailDetail>;
+  assert.equal(response.status, 200, JSON.stringify(result));
+  assert.equal(result.ok, true);
+  return result.data;
+}
+
+const settings = {
+  r2_account_id: 'test', r2_access_key_id: 'local', r2_secret_access_key: 'local-secret',
+  r2_bucket: 'mail', telegram_enabled: false, bark_enabled: false,
+  telegram_bot_token: '', telegram_chat_id: '', bark_device_key: '',
+};
+
 try {
-  const db = await mf.getD1Database('DB');
+  type SqlValue = string | number | null;
+  interface Statement {
+    bind(...values: SqlValue[]): Statement;
+    first<T>(column?: string): Promise<T | null>;
+    all<T>(): Promise<{ results: T[] }>;
+    run(): Promise<{ meta: { changes: number } }>;
+  }
+  const db = await mf.getD1Database('DB') as {
+    exec(query: string): Promise<unknown>;
+    prepare(query: string): Statement;
+  };
   for (const name of (await readdir('migrations')).sort()) {
     const sql = await readFile(`migrations/${name}`,'utf8');
     await db.exec(sql.replace(/--[^\n]*/g,'').replace(/\s+/g,' '));
   }
   await db.prepare("INSERT INTO configs (key,value) VALUES ('settings',?1)").bind(JSON.stringify(settings)).run();
-  const worker = await mf.getWorker();
+  // Miniflare 的声明将此 Fetcher 映射为 Request，运行时仍提供 scheduled。
+  const worker = await mf.getWorker() as unknown as {
+    fetch(url: string, options: Parameters<typeof request>[1]): Promise<{ status: number }>;
+    scheduled(options: { cron: string }): Promise<{ outcome: string }>;
+  };
   const cron = async () => {
     assert.equal((await worker.scheduled({cron:'* * * * *'})).outcome,'ok');
   };
-  const sql = async (query, ...values) => db.prepare(query).bind(...values).run();
-  const count = async table => (await db.prepare(`SELECT count(*) AS c FROM ${table}`).first()).c;
+  const sql = async (query: string, ...values: (string | number | null)[]) => db.prepare(query).bind(...values).run();
+  const count = async (table: string) => db.prepare(`SELECT count(*) AS c FROM ${table}`).first<number>("c");
   const setSettings = async () => sql("UPDATE configs SET value = ?1 WHERE key = 'settings'",JSON.stringify(settings));
-  const deliver = async (raw, recipient = 'to@example.test') => {
+  const deliver = async (raw: string, recipient = 'to@example.test') => {
     const params = new URLSearchParams({ from: 'sender@example.test', to: recipient, format: 'json' });
     const response = await mf.dispatchFetch(`http://localhost/cdn-cgi/local/email?${params}`, {method:'POST',body:raw});
     assert.equal(response.status,200,await response.text());
   };
-  const mime = (id, otp = false) => [
+  const mime = (id: string, otp = false) => [
     'From: sender@example.test','To: to@example.test',`Message-ID: <${id}@example.test>`,
     'Date: Wed, 1 Jan 2020 00:00:00 +0000',
     `Subject: ${otp ? 'Verification code 482913' : id}`, 'MIME-Version: 1.0',
@@ -82,22 +122,32 @@ try {
     '--test-boundary','Content-Type: text/plain; charset=utf-8','',otp ? 'Your verification code is 482913' : 'hello',
     '--test-boundary','Content-Type: application/octet-stream','Content-Disposition: attachment; filename="sample.txt"','Content-Transfer-Encoding: base64','','aGVsbG8gYXR0YWNobWVudA==','--test-boundary--','',
   ].join('\r\n');
-  const emailId = async subject => (await db.prepare('SELECT id FROM emails WHERE subject = ?1').bind(subject).first()).id;
-  const forceDue = async table => sql(`UPDATE ${table} SET available_at = 0, lease_until = 0`);
+  const emailId = async (subject: string) => {
+    const id = await db.prepare('SELECT id FROM emails WHERE subject = ?1').bind(subject).first<string>('id');
+    assert(id);
+    return id;
+  };
+  const forceDue = async (table: string) => sql(`UPDATE ${table} SET available_at = 0, lease_until = 0`);
 
   // 旧邮件的列表验证码保持 null，详情仍可实时提取；无需批量回填。
   await sql("INSERT INTO emails (id,subject,text_body,push_status) VALUES ('legacy','Verification code: 0042','keep body','ok')");
-  assert.equal((await data('/api/emails?q=0042')).items[0].otp_code, null);
+  const legacyList = await data('/api/emails?q=0042');
+  assert.equal(legacyList.unread, 1);
+  assert.equal(legacyList.items[0]!.otp_code, null);
+  assert.deepEqual(await data('/api/emails?q=0042&include_unread=0'), {
+    items: legacyList.items,
+    next_cursor: legacyList.next_cursor,
+  });
   assert.equal((await data('/api/emails/legacy')).otp_code, '0042');
-  assert.equal((await db.prepare("SELECT otp_code FROM emails WHERE id='legacy'").first()).otp_code, null);
+  assert.equal(await db.prepare("SELECT otp_code FROM emails WHERE id='legacy'").first<string>('otp_code'), null);
   await sql("DELETE FROM emails WHERE id='legacy'");
   console.log('通过：全新建库、历史邮件无需回填、列表可空与详情实时提取');
 
-  const insert = (id,messageId,recipient) => db.prepare('INSERT OR IGNORE INTO emails (id,message_id,recipient) VALUES (?1,?2,?3)').bind(id,messageId,recipient).run();
+  const insert = (id: string, messageId: string | null, recipient: string) => db.prepare('INSERT OR IGNORE INTO emails (id,message_id,recipient) VALUES (?1,?2,?3)').bind(id, messageId, recipient).run();
   assert.equal((await insert('dedup-a','shared@example.test','a@example.test')).meta.changes,1);
   assert.equal((await insert('dedup-b','shared@example.test','b@example.test')).meta.changes,1);
   assert.equal((await insert('dedup-repeat','shared@example.test','a@example.test')).meta.changes,0);
-  for (const [prefix,messageId] of [['missing',null],['empty','']]) {
+  for (const [prefix,messageId] of [['missing',null],['empty','']] as const) {
     assert.equal((await insert(`dedup-${prefix}-1`,messageId,'a@example.test')).meta.changes,1);
     assert.equal((await insert(`dedup-${prefix}-2`,messageId,'a@example.test')).meta.changes,1);
   }
@@ -105,7 +155,7 @@ try {
   console.log('通过：新库按收件地址去重、缺失 Message-ID 不误判');
 
   // 同源并发失败必须原子限流；其他来源仍可登录。
-  const login = (ip,password='bad') => worker.fetch('https://mailflare.test/api/auth/login', {method:'POST',headers:{'content-type':'application/json','cf-connecting-ip':ip},body:JSON.stringify({username:'local',password})});
+  const login = (ip: string,password='bad') => worker.fetch('https://mailflare.test/api/auth/login', {method:'POST',headers:{'content-type':'application/json','cf-connecting-ip':ip},body:JSON.stringify({username:'local',password})});
   const attempts = await Promise.all(Array.from({length:12},()=>login('192.0.2.1')));
   assert.equal(attempts.filter(r=>r.status===403).length,5);
   assert.equal(attempts.filter(r=>r.status===429).length,7);
@@ -123,7 +173,7 @@ try {
   const id = await emailId('recover');
   const pending = await data(`/api/emails/${id}/export`);
   assert.equal(pending.storage_status,'pending');
-  assert.equal(pending.attachments[0].stored,false);
+  assert.equal(pending.attachments[0]!.stored,false);
   assert.equal(await count('inbound_jobs'),1);
   assert.equal(await (await request(`/api/originals/${id}`)).text(),raw);
   assert.equal((await mf.dispatchFetch(`https://mailflare.test/api/originals/${id}`)).status,401);
@@ -135,7 +185,7 @@ try {
   await Promise.all([cron(),cron()]);
   const recovered = await data(`/api/emails/${id}/export`);
   assert.equal(recovered.storage_status,'complete');
-  assert.equal(recovered.attachments[0].stored,true);
+  assert.equal(recovered.attachments[0]!.stored,true);
   assert.equal(await count('inbound_jobs'),0);
   assert.equal(await (await request(`/api/attachments/${id}_0`)).text(),'hello attachment');
   const uploads = calls.filter(c=>c.method==='PUT').length;
@@ -166,18 +216,27 @@ try {
   const otpId=await emailId('Verification code 482913');
   // email waitUntil 可以异步完成；定时触发也必须遵守租约。
   await cron();
-  let jobs=(await db.prepare('SELECT * FROM notification_jobs ORDER BY channel').all()).results;
-  assert.equal(jobs.find(j=>j.channel==='telegram').status,'ok');
-  assert.equal(jobs.find(j=>j.channel==='bark').status,'pending');
+  let jobs=(await db.prepare('SELECT * FROM notification_jobs ORDER BY channel').all<{ channel: string; status: string }>()).results;
+  assert.equal(jobs.find(j=>j.channel==='telegram')?.status,'ok');
+  assert.equal(jobs.find(j=>j.channel==='bark')?.status,'pending');
   const telegramCalls=calls.filter(c=>c.url.includes('api.telegram.org')).length;
   await forceDue('notification_jobs');
   await Promise.all([cron(),cron()]);
-  jobs=(await db.prepare('SELECT * FROM notification_jobs ORDER BY channel').all()).results;
+  jobs=(await db.prepare('SELECT * FROM notification_jobs ORDER BY channel').all<{ channel: string; status: string }>()).results;
   assert(jobs.every(j=>j.status==='ok'));
   assert.equal(calls.filter(c=>c.url.includes('api.telegram.org')).length,telegramCalls);
   assert.equal((await data(`/api/emails/${otpId}/export`)).push_status,'ok');
   await sql("UPDATE notification_jobs SET status='pending',attempts=3,available_at=0 WHERE channel='bark'");
   const beforeLimit=calls.length;
+  await sql("CREATE TRIGGER fail_push_summary BEFORE UPDATE OF push_status ON emails BEGIN SELECT RAISE(ABORT, 'injected summary failure'); END");
+  await cron();
+  const afterRollback = await db.prepare("SELECT status, lease_until FROM notification_jobs WHERE email_id=?1 AND channel='bark'")
+    .bind(otpId).first<{ status: string; lease_until: number }>();
+  assert.equal(afterRollback?.status, 'pending', '摘要写入失败时回滚任务状态');
+  assert((afterRollback?.lease_until ?? 0) > 0, '回滚后保留任务租约');
+  assert.equal((await data(`/api/emails/${otpId}/export`)).push_status, 'ok');
+  await sql('DROP TRIGGER fail_push_summary');
+  await forceDue('notification_jobs');
   await cron();
   assert.equal(calls.length,beforeLimit);
   assert.equal((await data(`/api/emails/${otpId}/export`)).push_status,'failed');
@@ -224,12 +283,12 @@ try {
 
   // MIME To 仍是 to@example.test，实际信封投给不同别名，必须分别保存。
   const aliasRaw = mime('multi-recipient');
-  const aliasRows = async () => (await db.prepare("SELECT id,recipient FROM emails WHERE message_id='multi-recipient@example.test' ORDER BY recipient").all()).results;
+  const aliasRows = async () => (await db.prepare("SELECT id,recipient FROM emails WHERE message_id='multi-recipient@example.test' ORDER BY recipient").all<{ id: string; recipient: string }>()).results;
   const beforeAliases = objects.size;
   await Promise.all([deliver(aliasRaw,'a@example.test'),deliver(aliasRaw,'b@example.test')]);
   const aliases = await aliasRows();
   assert.deepEqual(aliases.map(row=>row.recipient),['a@example.test','b@example.test']);
-  assert.notEqual(aliases[0].id,aliases[1].id);
+  assert.notEqual(aliases[0]!.id,aliases[1]!.id);
   assert.equal(objects.size,beforeAliases+4,'两个别名各有原文与附件');
   for (const alias of aliases) {
     assert.equal(await (await request(`/api/originals/${alias.id}`)).text(),aliasRaw);
@@ -253,9 +312,9 @@ try {
   assert.equal((await data(`/api/emails/${thirdAlias.id}/export`)).storage_status,'complete');
   assert.equal(await count('inbound_jobs'),0);
 
-  await data(`/api/emails/${aliases[0].id}`,{method:'DELETE'});
-  await data(`/api/emails/${aliases[0].id}/purge`,{method:'DELETE'});
-  for (const alias of [aliases[1],thirdAlias]) {
+  await data(`/api/emails/${aliases[0]!.id}`,{method:'DELETE'});
+  await data(`/api/emails/${aliases[0]!.id}/purge`,{method:'DELETE'});
+  for (const alias of [aliases[1]!,thirdAlias]) {
     assert.equal(await (await request(`/api/originals/${alias.id}`)).text(),aliasRaw);
     assert.equal(await (await request(`/api/attachments/${alias.id}_0`)).text(),'hello attachment');
   }
@@ -272,29 +331,30 @@ try {
     ['otp-postal', 'Your postal code is 100001', 'Delivery address updated', null, null],
     ['otp-coupon', 'Coupon code: SAVE20', 'Save on your order', null, null],
     ['otp-ambiguous', 'Login requested', '验证码：111222；验证码：333444', null, null],
-  ]) {
+  ] as const) {
     const headers = ['From: sender@example.test', 'To: to@example.test', `Message-ID: <${name}@example.test>`, `Subject: ${subject}`, 'MIME-Version: 1.0'];
     const parts = [];
     if (plain !== null) parts.push(['Content-Type: text/plain; charset=utf-8', '', plain]);
     if (html !== null) parts.push(['Content-Type: text/html; charset=utf-8', '', html]);
-    const raw = parts.length === 1 ? [...headers,...parts[0]].join('\r\n')
+    const raw = parts.length === 1 ? [...headers,...parts[0]!].join('\r\n')
       : [...headers,'Content-Type: multipart/alternative; boundary="otp-test"','',...parts.flatMap(part=>['--otp-test',...part]),'--otp-test--',''].join('\r\n');
     const before = calls.length;
     await deliver(raw);
     await cron();
-    const row = await db.prepare('SELECT id,otp_code FROM emails WHERE message_id=?1').bind(`${name}@example.test`).first();
+    const row = await db.prepare('SELECT id,otp_code FROM emails WHERE message_id=?1').bind(`${name}@example.test`).first<{ id: string; otp_code: string | null }>();
+    assert(row);
     const detail = await data(`/api/emails/${row.id}`);
     assert.equal(row.otp_code,expected,`${name}: 入库提取`);
     assert.equal(detail.otp_code,expected,name);
     const list = await data(`/api/emails?q=${encodeURIComponent(subject)}`);
     assert.equal(list.items.find(item=>item.id===row.id)?.otp_code,expected,`${name}: 列表与详情一致`);
-    const jobs = (await db.prepare('SELECT status FROM notification_jobs WHERE email_id=?1').bind(row.id).all()).results;
+    const jobs = (await db.prepare('SELECT status FROM notification_jobs WHERE email_id=?1').bind(row.id).all<{ status: string }>()).results;
     const sent = calls.slice(before).filter(call=>call.payload);
     if (expected !== null) {
       assert.equal(jobs.length,2,name);
       assert(jobs.every(job=>job.status==='ok'),name);
       assert.equal(sent.length,2,name);
-      for (const call of sent) assert((call.payload.title ?? call.payload.text).includes(expected),name);
+      for (const call of sent) assert((call.payload?.title ?? call.payload?.text)?.includes(expected),name);
     } else {
       assert.equal(jobs.length,0,name);
       assert.equal(sent.length,0,name);
@@ -317,6 +377,6 @@ try {
   assert.equal(newsletter.text_body, newsletterText);
   assert.equal(newsletter.html_body, newsletterHtml);
   assert.equal(newsletter.otp_code, null);
-  assert.equal((await db.prepare('SELECT count(*) AS c FROM notification_jobs WHERE email_id=?1').bind(newsletterId).first()).c,0);
+  assert.equal(await db.prepare('SELECT count(*) AS c FROM notification_jobs WHERE email_id=?1').bind(newsletterId).first<number>('c'),0);
   console.log('通过：新收长广告邮件的列表摘要与详情、正文后部中文 & 字符、无验证码不推送');
 } finally { await mf.dispose(); }

@@ -4,6 +4,8 @@ import type { Browser } from "playwright-core";
 import type { EmailDetail, SettingsView } from "../web/src/api-types.ts";
 
 type Mail = { -readonly [K in keyof EmailDetail]: EmailDetail[K] };
+/** 模板 head 引用的静态资源；路由里统一给空响应。 */
+const STATIC_ASSETS = new Set(["/favicon.svg", "/icon-192.png", "/apple-touch-icon.png", "/manifest.webmanifest"]);
 function makeMail(id: string, patch: Partial<Mail> = {}): Mail {
   return { id, message_id: id, sender: "Sender <sender@example.test>", recipient: "inbox@example.test", subject: `邮件 ${id}`, text_body: "正文", html_body: "", attachments: [], is_read: false, created_at: Date.now(), push_status: null, original_url: null, raw_key: null, storage_status: "complete", deleted_at: null, attachment_urls: [], otp_code: null, ...patch };
 }
@@ -24,6 +26,8 @@ async function harness(browser: Browser, html: string, hash = "") {
     const ok = (data: unknown) => route.fulfill({ json: { ok: true, data } });
     const fail = (error: string, status = 500) => route.fulfill({ status, json: { ok: false, error } });
     if (path === "/") return route.fulfill({ contentType: "text/html", body: html });
+    // 模板 head 里的图标与 manifest：直接返回空内容，测试不关心它们的实际字节。
+    if (STATIC_ASSETS.has(path)) return route.fulfill({ status: 204, body: "" });
     if (request.method() !== "GET") mutations.push(`${request.method()} ${path}`);
     if (failures.has(path)) return fail("模拟请求失败");
     if (path === "/api/auth/session") return ok({ authenticated: true });

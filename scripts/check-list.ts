@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { ListLoader } from "../web/src/list-loader.ts";
-import type { ApiClient } from "../web/src/api-client.ts";
+import type { ApiClient, ApiOptions } from "../web/src/api-client.ts";
 import type { EmailList } from "../web/src/api-types.ts";
 const loader = new ListLoader();
 const pending: ((value: EmailList) => void)[] = [];
 const paths: string[] = [];
-const api = { request: (path: string) => { paths.push(path); return new Promise<EmailList>((resolve) => pending.push(resolve)); } } as ApiClient;
+const signals: AbortSignal[] = [];
+const api = { request: (path: string, options: ApiOptions) => {
+  paths.push(path);
+  signals.push(options.signal!);
+  return new Promise<EmailList>((resolve) => pending.push(resolve));
+} } as ApiClient;
 const first = loader.load(api, "all", "old");
 const second = loader.load(api, "trash", "invoice");
+assert.equal(signals[0]?.aborted, true);
+assert.equal(signals[1]?.aborted, false);
 pending[1]!({ items: [], next_cursor: null, unread: 2 });
 assert.equal((await second)?.unread, 2);
 pending[0]!({ items: [], next_cursor: null, unread: 1 });
@@ -19,17 +26,20 @@ const capped = { request: async (path: string) => {
   const params = new URL(path, "https://test").searchParams;
   assert.equal(params.get("q"), "invoice");
   const offset = Number(params.get("cursor") ?? "0");
+  assert.equal(params.get("include_unread"), offset ? "0" : null);
   const size = Math.min(30, Number(params.get("limit"))); // 服务端自定义上限小于客户端请求。
   calls += 1;
-  return { items: Array.from({ length: size }, (_, n) => ({ id: String(offset+n) })), next_cursor: String(offset+size), unread: 0 };
+  return { items: Array.from({ length: size }, (_, n) => ({ id: String(offset+n) })), next_cursor: String(offset+size), ...(offset ? {} : { unread: 7 }) };
 } } as ApiClient;
 const refreshed = await loader.load(capped, "all", "invoice", 135);
 assert.equal(refreshed?.items.length, 135);
 assert.equal(new Set(refreshed?.items.map((item) => item.id)).size, 135);
 assert.equal(refreshed?.next_cursor, "135");
 assert.equal(calls, 5);
+assert.equal(refreshed?.unread, 7);
 const beforeLogout = loader.load(api, "all", "");
 loader.invalidate();
+assert.equal(signals[2]?.aborted, true);
 pending[2]!({ items: [], next_cursor: null, unread: 99 });
 assert.equal(await beforeLogout, null);
 console.log("通过：搜索响应乱序、筛选参数、超出服务端上限的分页刷新、退出时废弃请求");

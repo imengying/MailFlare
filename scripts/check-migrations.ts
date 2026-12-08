@@ -13,7 +13,7 @@ const manual = await readFile("scripts/sql/add-otp-code.sql", "utf8");
 const previous = initial.replace(/,\n  otp_code\s+TEXT\n/, "\n");
 assert.notEqual(previous, initial, "旧库 fixture 不应包含 otp_code");
 try {
-  for (const scenario of ["fresh", "manual-upgrade", "incomplete", "wrong-type"] as const) {
+  for (const scenario of ["fresh", "manual-upgrade", "default-null", "incomplete", "wrong-type", "wrong-default"] as const) {
     const configPath = join(root, `${scenario}.toml`);
     const persistTo = join(root, scenario);
     await writeFile(configPath, `name = "schema-test"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "mailflare"\ndatabase_id = "00000000-0000-0000-0000-000000000001"\nmigrations_dir = ${JSON.stringify(resolve("migrations"))}\n`);
@@ -28,6 +28,8 @@ try {
     };
     const options = { configPath, persistTo, local: true };
     if (scenario === "fresh") {
+      await assert.rejects(prepareDatabase({ ...options, readOnly: true }), /数据库尚未初始化/);
+      assert.deepEqual(query("SELECT name FROM sqlite_master WHERE name = 'emails'"), []);
       await prepareDatabase(options);
       assert(query("PRAGMA table_info(emails)").some(column => column["name"] === "otp_code"));
       query("INSERT INTO emails (id, subject, otp_code) VALUES ('kept', 'Verification code: 0042', '0042');");
@@ -42,15 +44,19 @@ try {
         assert.deepEqual(query("SELECT * FROM d1_migrations ORDER BY id"), ledger, "检查不能伪造迁移记录");
         query(manual);
         assert.deepEqual(query("SELECT * FROM emails"), before.map(row => ({ ...row, otp_code: null })), "手动加列仅增加可空字段");
+      } else if (scenario === "default-null") {
+        query("ALTER TABLE emails ADD COLUMN otp_code TEXT DEFAULT (NULL);");
       } else if (scenario === "incomplete") {
         query("DROP TABLE inbound_jobs;");
         await assert.rejects(prepareDatabase(options), /inbound_jobs/);
       } else {
-        query("ALTER TABLE emails ADD COLUMN otp_code INTEGER;");
+        query(scenario === "wrong-type"
+          ? "ALTER TABLE emails ADD COLUMN otp_code INTEGER;"
+          : "ALTER TABLE emails ADD COLUMN otp_code TEXT DEFAULT 'NULL';");
         await assert.rejects(prepareDatabase(options), /otp_code 必须为可空 TEXT/);
       }
     }
-    if (scenario === "fresh" || scenario === "manual-upgrade") {
+    if (scenario === "fresh" || scenario === "manual-upgrade" || scenario === "default-null") {
       const ledger = query("SELECT * FROM d1_migrations ORDER BY id");
       const rows = query("SELECT * FROM emails");
       await prepareDatabase(options);

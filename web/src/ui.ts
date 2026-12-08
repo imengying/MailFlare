@@ -83,28 +83,42 @@ export function toast(message: string, durationMs = 2400, action?: ToastAction):
   resume();
 }
 
+export interface EmptyAction {
+  label: string;
+  onClick(): void;
+}
+
 /** 空状态支持独立标题与补充说明，错误信息不会被挤进一个小图标里。 */
 export function emptyState(
   title: string,
   description = "",
   iconName: IconName = "mail",
+  action?: EmptyAction,
 ): HTMLElement {
   const box = create("div", { className: "empty" });
   const graphic = create("div", { className: "empty-icon" });
   graphic.append(icon(iconName));
   box.append(graphic, create("h2", { textContent: title }));
   if (description) box.append(create("p", { textContent: description }));
+  if (action) {
+    const button = create("button", { className: "btn empty-action", type: "button", textContent: action.label });
+    button.addEventListener("click", action.onClick);
+    box.append(button);
+  }
   return box;
 }
 
 export function skeletonRows(count: number): HTMLElement[] {
   return Array.from({ length: count }, () => {
-    const row = create("div", { className: "mail-item skeleton-row" });
-    row.append(
+    const row = create("div", { className: "mail-item skeleton-row", ariaHidden: "true" });
+    // 头像占位与真实行同宽，加载完成时文字不会横向跳一下。
+    const content = create("div", { className: "mail-content" });
+    content.append(
       create("div", { className: "skeleton", style: "height:12px;width:48%;margin-bottom:12px" }),
       create("div", { className: "skeleton", style: "height:13px;width:82%;margin-bottom:9px" }),
       create("div", { className: "skeleton", style: "height:11px;width:68%" }),
     );
+    row.append(create("span", { className: "skeleton skeleton-avatar" }), content);
     return row;
   });
 }

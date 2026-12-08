@@ -71,6 +71,8 @@ export function applySiteIdentity(site: SiteAppearance): void {
   // 顺带更新页面标题，浏览器标签页也能看到站点名。
   siteName = name;
   setUnreadTitle(unreadCount);
+  // 品牌就位后才放行显示：配置回来之前 CSS 会把它藏起来，避免闪默认名。
+  document.documentElement.dataset["branded"] = "1";
 }
 
 /** 应用登录页背景。空值表示沿用默认渐变。 */

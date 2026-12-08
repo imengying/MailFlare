@@ -91,6 +91,7 @@ pub struct NewEmail<'a> {
 /// 列表查询参数。
 pub struct ListQuery {
     pub unread_only: bool,
+    pub include_unread_count: bool,
     pub trash: bool,
     /// 游标：(created_at, id)
     pub cursor: Option<(i64, String)>,
@@ -417,7 +418,7 @@ pub async fn insert_email(db: &D1Database, email: &NewEmail<'_>) -> AppResult<bo
 pub async fn list_emails(
     db: &D1Database,
     query: &ListQuery,
-) -> AppResult<(Vec<EmailSummary>, Option<String>, i64)> {
+) -> AppResult<(Vec<EmailSummary>, Option<String>, Option<i64>)> {
     // SQL 片段是编译期常量，参数全部走绑定，不存在注入面。
     // preview 优先用纯文本正文；只有纯文本为空时才退回 HTML（多带一个
     // `preview_is_html` 标记，好在 Rust 侧决定要不要去标签）。
@@ -468,19 +469,20 @@ pub async fn list_emails(
     // 多取一条，用来判断是否还有下一页。
     binds.push(D1Type::Integer((query.limit + 1) as i32));
 
-    // 列表与未读计数合并进一次 `batch`：D1 的每条语句都是一次网络往返，
-    // 合成一个 batch 能把侧边栏角标的延迟从 2 RTT 降到 1 RTT。
     let list_stmt = db.prepare(sql).bind_refs(&binds)?;
-    let count_stmt =
-        db.prepare("SELECT COUNT(*) AS c FROM emails WHERE is_read = 0 AND deleted_at IS NULL");
-
-    let mut results = db.batch(vec![list_stmt, count_stmt]).await?;
-    // 用 `match` 而不是先检查长度再 pop：即使 D1 行为异常也只会返回 500，
-    // 不会 panic（panic 在 Worker 里会直接终止整个请求，且难以定位）。
-    let (Some(count_result), Some(result)) = (results.pop(), results.pop()) else {
-        return Err(crate::error::AppError::Internal(
-            "D1 batch 返回结果数量异常".into(),
-        ));
+    let (result, unread) = if query.include_unread_count {
+        let count_stmt =
+            db.prepare("SELECT COUNT(*) AS c FROM emails WHERE is_read = 0 AND deleted_at IS NULL");
+        let mut results = db.batch(vec![list_stmt, count_stmt]).await?.into_iter();
+        let (Some(result), Some(count)) = (results.next(), results.next()) else {
+            return Err(crate::error::AppError::Internal(
+                "D1 batch 返回结果数量异常".into(),
+            ));
+        };
+        let unread = count.results::<CountRow>()?.first().map_or(0, |row| row.c);
+        (result, Some(unread))
+    } else {
+        (list_stmt.all().await?, None)
     };
 
     if !result.success() {
@@ -489,12 +491,6 @@ pub async fn list_emails(
             result.error().unwrap_or_default()
         )));
     }
-
-    let unread: i64 = count_result
-        .results::<CountRow>()?
-        .first()
-        .map(|r| r.c)
-        .unwrap_or(0);
 
     let mut rows: Vec<SummaryRow> = result.results()?;
     let has_more = rows.len() as i64 > query.limit;

@@ -26,14 +26,18 @@ cd "$ROOT"
 
 log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 
-# -----------------------------------------------------------------------------
-# 1. 幂等：产物比所有源文件新就直接复用
-# -----------------------------------------------------------------------------
-if [ -f build/worker/shim.mjs ] && [ -f public/index.html ] \
-   && [ -z "$(find src Cargo.toml Cargo.lock web scripts public/index.html -newer build/worker/shim.mjs 2>/dev/null)" ]; then
+# 复用前验证源码、配置和全部发布产物。
+if ! command -v bun >/dev/null 2>&1; then
+  log "未检测到 bun，正在安装"
+  curl -fsSL https://bun.sh/install | bash
+  export PATH="$HOME/.bun/bin:$PATH"
+fi
+if bun run scripts/build-cache.ts check; then
   log "已是最新构建，跳过：build/worker/shim.mjs"
   exit 0
 fi
+BUILD_INPUTS="$(bun run scripts/build-cache.ts inputs)"
+rm -f .cache/build-fingerprint
 
 # -----------------------------------------------------------------------------
 # 2. 确保 Rust 工具链存在
@@ -85,11 +89,6 @@ fi
 # 5. 前端：TypeScript -> 内联进 public/index.html
 # -----------------------------------------------------------------------------
 log "构建前端"
-if ! command -v bun >/dev/null 2>&1; then
-  log "未检测到 bun，正在安装"
-  curl -fsSL https://bun.sh/install | bash
-  export PATH="$HOME/.bun/bin:$PATH"
-fi
 bun install --frozen-lockfile
 # 注意：这里必须调 `build:frontend`，不能调 `build`——
 # 后者就是本脚本自己，会无限递归。
@@ -100,5 +99,6 @@ bun run build:frontend
 # -----------------------------------------------------------------------------
 log "编译 Worker（release）"
 worker-build --release
+bun run scripts/build-cache.ts record "$BUILD_INPUTS"
 
 log "完成：build/worker/shim.mjs"

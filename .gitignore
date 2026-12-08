@@ -10,6 +10,10 @@
 # 前端构建产物：由 `bun run build` 从 web/index.template.html 生成。
 # 提交源码模板即可，避免每次改 TS 都产生一大坨 diff。
 /public/index.html
+# 图标与 manifest：由 `bun run icons` 生成，不提交二进制文件。
+/public/*.png
+/public/favicon.svg
+/public/manifest.webmanifest
 
 # JS 工具链
 node_modules/
