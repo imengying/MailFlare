@@ -20,10 +20,10 @@ try {
     const render: typeof import("../web/src/mail-render.ts") = await import(String("/render.js"));
     const cases = [
       '<!-- <head> --><div><img src="https://tracker.test/pixel"></div>',
-      '<html><head></head><body><img src="//tracker.test/pixel"></body></html>',
-      '<div title="<head>"><img srcset="https://tracker.test/pixel 2x"></div>',
-      '<meta http-equiv="refresh" content="0;url=https://tracker.test/redirect"><base href="https://tracker.test/"><iframe src="https://tracker.test/frame"></iframe>',
-      '<style>body{background:url(https://tracker.test/css)}</style><script>parent.pwned=true</script><img src=x onerror="parent.pwned=true">',
+      '<html><head></head><body><img src="//tracker.test/relative"></body></html>',
+      '<div title="<head>"><img srcset="https://tracker.test/srcset 2x"></div>',
+      '<meta http-equiv="refresh" content="0;url=https://tracker.test/redirect"><base href="https://tracker.test/"><iframe src="https://tracker.test/frame"></iframe><link rel=stylesheet href="https://tracker.test/style"><script src="https://tracker.test/script"></script>',
+      '<style>body{background:url(https://tracker.test/css)}</style><script>parent.pwned=true</script><img src="data:," onerror="parent.pwned=true">',
       '<textarea><head></textarea><a href=https://example.test rel=noopenerfake target=_top ping=https://tracker.test/ping>link</a>',
       '<math><mtext><table><mglyph><style><!--</style><img title="--><img src=https://tracker.test/mutation onerror=parent.pwned=true>">',
     ];
@@ -32,38 +32,30 @@ try {
       const frame = document.createElement("iframe");
       frame.setAttribute("sandbox", "allow-same-origin allow-popups allow-popups-to-escape-sandbox");
       const loaded = new Promise<void>((resolve) => frame.addEventListener("load", () => resolve(), { once: true }));
-      frame.srcdoc = render.buildSrcdoc(html, false);
+      frame.srcdoc = render.buildSrcdoc(html);
       document.body.append(frame);
       await loaded;
       const doc = frame.contentDocument!;
       if (!doc.head.querySelector('meta[http-equiv="Content-Security-Policy"]')) failures.push(`${i}: CSP 不在 head`);
-      if (doc.querySelector("iframe, script, base, meta[http-equiv=refresh]")) failures.push(`${i}: 活跃内容未移除`);
+      if (doc.querySelector("iframe, script, base, link, meta[http-equiv=refresh], [onerror]")) failures.push(`${i}: 活跃内容未移除`);
       const link = doc.querySelector("a[href]");
       if (link && (!link.getAttribute("rel")?.split(/\s+/).includes("noopener") || link.getAttribute("target") !== "_blank")) failures.push(`${i}: 链接保护失败`);
       frame.remove();
     }
     const links = document.createElement("template");
-    links.innerHTML = render.buildSrcdoc('<a href="jav&#x61;script:alert(1)" rel=opener>x</a><a href="#x">anchor</a>', false);
+    links.innerHTML = render.buildSrcdoc('<a href="jav&#x61;script:alert(1)" rel=opener>x</a><a href="#x">anchor</a>');
     const [unsafe, anchor] = links.content.querySelectorAll("a");
     if (!unsafe || unsafe.hasAttribute("href") || unsafe.relList.contains("opener") || !unsafe.relList.contains("noopener")) failures.push("危险链接");
     if (anchor?.getAttribute("href") !== "#x") failures.push("页内锚点被移除");
-    if (!render.hasRemoteImages('<img src="//tracker.test/x">')) failures.push("协议相对图片检测");
-    if (!render.hasRemoteImages('<img srcset="https://tracker.test/x 2x">')) failures.push("srcset 图片检测");
-    if (render.hasRemoteImages('<img src="data:image/png;base64,AAAA">')) failures.push("内嵌图片误判");
-    render.buildSrcdoc('<img src="https://tracker.test/parse"><script>parent.pwned=true</script>hello', true);
+    render.buildSrcdoc('<img src="https://tracker.test/parse"><script>parent.pwned=true</script>hello');
     return { failures, pwned: "pwned" in window };
   });
   assert.deepEqual(result.failures, []);
   assert.equal(result.pwned, false);
-  assert.deepEqual(remoteRequests, [], "默认渲染和解析不能发出外部请求");
-  const allowedRequest = page.waitForRequest("https://tracker.test/allowed");
-  await page.evaluate(async () => {
-    const render: typeof import("../web/src/mail-render.ts") = await import(String("/render.js"));
-    const frame = document.createElement("iframe");
-    frame.setAttribute("sandbox", "allow-same-origin");
-    frame.srcdoc = render.buildSrcdoc('<img src="https://tracker.test/allowed">', true);
-    document.body.append(frame);
-  });
-  await allowedRequest;
-  console.log("通过：畸形 HTML、CSP、禁图、链接属性和用户主动显示图片（真实 Chromium）");
+  assert.deepEqual(
+    [...new Set(remoteRequests)].sort(),
+    ["css", "pixel", "relative", "srcset"].map(path => `https://tracker.test/${path}`),
+    "仅挂载后的图片可以发出外部请求",
+  );
+  console.log("通过：畸形 HTML、CSP、外链保护和远程图片默认加载（真实 Chromium）");
 } finally { await browser.close(); }

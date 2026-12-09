@@ -31,8 +31,6 @@ export interface ApiOptions {
 export interface ApiClient {
   /** 发起请求并返回解包后的 `data`。 */
   request<T>(path: string, options?: ApiOptions): Promise<T>;
-  /** 发起请求并返回原始 Response（用于下载等不需要 JSON 解包的场景）。 */
-  raw(path: string, options?: ApiOptions): Promise<Response>;
   getToken(): string;
   setToken(token: string): void;
 }
@@ -87,16 +85,6 @@ export function createApi(onUnauthorized: () => void): ApiClient {
       } else {
         localStorage.removeItem(TOKEN_KEY);
       }
-    },
-
-    async raw(path: string, options?: ApiOptions): Promise<Response> {
-      const resp = await doFetch(path, options);
-      options?.signal?.throwIfAborted();
-      checkUnauthorized(resp);
-      if (!resp.ok) {
-        throw new ApiError(`请求失败（HTTP ${resp.status}）`, resp.status);
-      }
-      return resp;
     },
 
     async request<T>(path: string, options?: ApiOptions): Promise<T> {

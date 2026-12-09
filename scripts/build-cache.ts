@@ -7,7 +7,11 @@ const inputs = [
   "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml",
   "package.json", "bun.lock", "bunfig.toml", "tsconfig.json", "wrangler.toml",
 ];
-const outputs = ["build/worker/shim.mjs", "build/index.js", "build/index_bg.wasm", "public/index.html", "public/favicon.svg", "public/manifest.webmanifest"];
+const outputs = [
+  "build/worker/shim.mjs", "build/index.js", "build/index_bg.wasm",
+  "public/index.html", "public/manifest.webmanifest", "public/favicon.svg",
+  "public/icon-192.png", "public/icon-512.png", "public/apple-touch-icon.png",
+];
 const stamp = ".cache/build-fingerprint";
 
 async function fingerprint(paths: string[]): Promise<string> {

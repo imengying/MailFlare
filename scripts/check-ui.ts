@@ -6,21 +6,29 @@ import { checkInteractions } from "./check-ui-interactions.ts";
 const browser = await chromium.launch({ executablePath: process.env["CHROMIUM_PATH"] ?? "/usr/bin/chromium", args: ["--no-sandbox"] });
 const html = await Bun.file("public/index.html").text();
 const email = { id: "demo", sender: "Sender <sender@example.test>", recipient: "account-notifications+november@long-subdomain.example.test", subject: "界面测试邮件：这是一封包含较长标题和完整收件地址的通知", preview: "这是一段很长的广告正文预览，不应挤占收件地址的空间。".repeat(8), is_read: false, created_at: Date.now(), attachment_count: 2, message_id: "demo@example.test", text_body: "hello", html_body: "", attachments: [], attachment_urls: [], otp_code: null as string | null, push_status: null, raw_key: "mail/demo/original.eml", original_url: "/api/originals/demo?token=local", storage_status: "complete", deleted_at: null as number | null };
+const code = "012-345";
+const imageUrl = "https://tracker.test/ui-pixel";
+const imageBytes = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 let oldSearch: Route | undefined;
 /** 模板 head 引用的静态资源；路由里统一给空响应。 */
 const STATIC_ASSETS = new Set(["/favicon.svg", "/icon-192.png", "/apple-touch-icon.png", "/manifest.webmanifest"]);
-email.html_body = '<p>hello</p><img src="https://tracker.test/ui-pixel">';
+email.html_body = `<p>hello</p><img src="${imageUrl}" alt="邮件测试图片">`;
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
   const errors: string[] = [];
-  let imageRequests = 0;
+  const imageReferrers: (string | undefined)[] = [];
+  let detailRequests = 0;
+  let legacyCode: string | null = null;
   page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(() => localStorage.setItem("mf_token", "local-test-token"));
   await page.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
     const ok = (data: unknown) => route.fulfill({ json: { ok: true, data } });
-    if (url.href === "https://tracker.test/ui-pixel") { imageRequests += 1; return route.abort(); }
+    if (url.href === imageUrl) {
+      imageReferrers.push((await request.allHeaders())["referer"]);
+      return route.fulfill({ contentType: "image/gif", body: imageBytes });
+    }
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
     // 模板 head 里的图标与 manifest：直接返回空内容，测试不关心它们的实际字节。
     if (STATIC_ASSETS.has(url.pathname)) return route.fulfill({ status: 204, body: "" });
@@ -36,65 +44,90 @@ try {
     }
     if (url.pathname === "/api/emails/demo") {
       if (request.method() === "DELETE") { email.deleted_at = Date.now(); return ok({ deleted: true }); }
+      detailRequests += 1;
       if (email.deleted_at === null) email.is_read = true;
-      return ok(email);
+      return ok({ ...email, otp_code: email.otp_code ?? legacyCode });
     }
     if (url.pathname === "/api/emails/demo/restore") { email.deleted_at = null; return ok({ restored: true }); }
     throw new Error(`未模拟的请求: ${request.method()} ${url.pathname}`);
   });
   await page.goto("https://mailflare.test/");
   await page.locator("button.mail-item").waitFor();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: "https://mailflare.test" });
   assert.equal(await page.locator(".mail-otp").count(), 0, "没有验证码的列表项不占位");
-  email.otp_code = "012-345";
+  email.otp_code = code;
   await page.locator("#refresh").click();
   await page.locator(".mail-otp").waitFor();
   assert.equal(await page.locator(".mail-otp").textContent(), email.otp_code, "列表保留前导零和连字符");
-  // 验证实际排版：长摘要、长地址和附件同时出现时，地址仍有可读宽度。
+  assert.equal(await page.locator(".attachment-tag").textContent(), "2");
+  email.attachment_count = 3;
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await page.locator('.attachment-tag[title="3 个附件"]').waitFor();
+  assert.equal(await page.locator(".attachment-tag").textContent(), "3", "轮询更新同一封邮件的附件数量");
+  // 验证实际排版：长主题、长地址和附件同时出现时，地址仍有可读宽度。
   for (const width of [1440, 1280, 1100, 1024, 861, 860, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
-    const layout = await page.locator(".mail-item").evaluate(row => {
+    const layout = await page.locator(".mail-row").evaluate(row => {
       const address = row.querySelector<HTMLElement>(".recipient-address")!;
       const recipient = row.querySelector<HTMLElement>(".mail-recipient")!;
-      const snippet = row.querySelector<HTMLElement>(".snippet")!;
       const attachment = row.querySelector<HTMLElement>(".attachment-tag")!;
       const otp = row.querySelector<HTMLElement>(".mail-otp")!;
-      const subject = row.querySelector<HTMLElement>(".subj")!;
+      const subject = row.querySelector<HTMLElement>(".mail-item")!;
+      const code = otp.querySelector<HTMLElement>("span")!;
       const rect = address.getBoundingClientRect();
       return {
         width: rect.width,
-        separateLine: rect.top >= snippet.getBoundingClientRect().bottom,
+        separateLine: rect.top >= subject.getBoundingClientRect().bottom,
         contained: rect.right <= row.getBoundingClientRect().right && rect.right <= attachment.getBoundingClientRect().left,
         ellipsis: getComputedStyle(address).textOverflow,
         title: recipient.title,
         pageFits: document.documentElement.scrollWidth <= innerWidth,
         sidebarWidth: document.querySelector("#sidebar")!.getBoundingClientRect().width,
-        otpFits: otp.scrollWidth <= otp.clientWidth && otp.getBoundingClientRect().right <= row.getBoundingClientRect().right,
+        otpFits: code.scrollWidth <= code.clientWidth && otp.getBoundingClientRect().right <= row.getBoundingClientRect().right,
         subjectFits: subject.getBoundingClientRect().right <= otp.getBoundingClientRect().left && subject.clientWidth >= 80,
       };
     });
     assert(layout.width >= 140, `${width}px: 收件地址不能被压到只剩标签`);
-    assert(layout.separateLine && layout.contained && layout.pageFits, `${width}px: 地址、摘要和附件不能重叠或溢出`);
+    assert(layout.separateLine && layout.contained && layout.pageFits, `${width}px: 地址、主题和附件不能重叠或溢出`);
     assert(layout.otpFits && layout.subjectFits, `${width}px: 验证码完整显示，主题仍有可读空间`);
     assert.equal(layout.ellipsis, "ellipsis", "过长地址应明确省略，不能直接裁切");
     assert.equal(layout.title, `收件地址：${email.recipient}`, "悬停能查看完整地址");
     if (width > 860) assert(layout.sidebarWidth <= 160, "桌面导航应收窄");
   }
+  const copyCode = page.getByRole("button", { name: `复制验证码 ${code}`, exact: true });
+  await copyCode.click();
+  await page.getByText("验证码已复制", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), code, "保留前导零和分隔符");
+  assert.equal(detailRequests, 0, "复制验证码时不请求详情");
+  assert.equal(email.is_read, false, "复制验证码时保持未读");
+  assert.equal(imageReferrers.length, 0, "留在列表时不加载正文图片");
+
   await page.setViewportSize({ width: 1280, height: 900 });
   email.otp_code = null;
   await page.locator("#refresh").click();
   await page.locator(".mail-otp").waitFor({ state: "detached" });
   await page.getByRole("button", { name: /界面测试邮件/ }).click();
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: "https://mailflare.test" });
+  const mailImage = page.frameLocator("iframe.mail-html").getByRole("img", { name: "邮件测试图片" });
+  await mailImage.waitFor();
+  assert.equal(await mailImage.evaluate(image => (image as HTMLImageElement).decode().then(() => (image as HTMLImageElement).naturalWidth)), 1);
+  assert(imageReferrers.length > 0, "打开邮件时默认加载远程图片");
+  assert(imageReferrers.every(referrer => referrer === undefined), "图片请求不发送 Referer");
   await page.getByRole("button", { name: "复制收件地址" }).click();
   await page.getByText("收件地址已复制", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), email.recipient);
   assert.equal(await page.locator(".otp-bar").count(), 0, "没有验证码不占位");
-  email.otp_code = "012-345";
+  const detail = page.locator("#detail-pane");
+  legacyCode = code;
   await page.locator("#refresh").click();
-  await page.getByRole("button", { name: "复制验证码", exact: true }).click();
+  await detail.getByRole("button", { name: "复制验证码", exact: true }).click();
   await page.getByText("验证码已复制", { exact: true }).waitFor();
-  assert.equal(await page.locator(".otp-code").textContent(), email.otp_code);
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), email.otp_code, "保留前导零和分隔符");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), code, "历史邮件可在详情里复制验证码");
+  assert.equal(await copyCode.count(), 0);
+  email.otp_code = code;
+  await page.locator("#refresh").click();
+  await copyCode.waitFor();
+  await detail.locator(".otp-code").waitFor();
+  assert.equal(await detail.getByRole("button", { name: "复制验证码", exact: true }).count(), 0, "列表已可复制时移除详情复制按钮");
   for (const width of [1280, 1024, 861, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     const layout = await page.locator("#detail-pane").evaluate(pane => {
@@ -102,35 +135,37 @@ try {
       const subject = pane.querySelector<HTMLElement>(".detail-subject")!;
       const toolbar = pane.querySelector<HTMLElement>(".detail-toolbar")!;
       const buttons = [...toolbar.querySelectorAll<HTMLElement>("button, a")].filter(node => node.getBoundingClientRect().width > 0);
+      const address = pane.querySelector<HTMLElement>(".recipient-value > span")!.getBoundingClientRect();
+      const time = pane.querySelector<HTMLTimeElement>(".meta-time")!;
+      const received = time.getBoundingClientRect();
       return {
         titleFits: subject.scrollWidth <= subject.clientWidth,
         actionsFit: buttons.every(node => { const r = node.getBoundingClientRect(); return r.left >= rect.left && r.right <= rect.right; }),
         separateTitle: subject.getBoundingClientRect().top >= toolbar.getBoundingClientRect().bottom,
         pageFits: document.documentElement.scrollWidth <= innerWidth,
+        deliveryFits: address.width > 0 && address.right <= received.left
+          && address.top < received.bottom && received.top < address.bottom
+          && received.right <= rect.right && time.scrollWidth <= time.clientWidth,
       };
     });
     assert(layout.titleFits && layout.actionsFit && layout.separateTitle && layout.pageFits, `${width}px: 长标题和操作栏应完整显示`);
-    if (width <= 600) assert(await page.getByRole("button", { name: "删除", exact: true }).locator(".icon").isVisible(), "手机操作栏保留图标");
+    assert(layout.deliveryFits, `${width}px: 收件人和时间应在同一行且不溢出`);
     assert(await page.locator(".otp-code").evaluate(node => node.getBoundingClientRect().height <= parseFloat(getComputedStyle(node).lineHeight) + 1), `${width}px: 常见验证码应完整显示在一行`);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  assert.equal(await page.getByRole("link", { name: "导出原文" }).getAttribute("href"), email.original_url);
+  assert.equal(await page.locator(".detail-toolbar").getByRole("button", { name: /^(标为未读|删除)$/ }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: "导出原文" }).count(), 0);
   await page.frameLocator("iframe.mail-html").getByText("hello", { exact: true }).waitFor();
   assert.equal(await page.locator("iframe.mail-html").evaluate(node => getComputedStyle(node).borderWidth), "0px", "边框不得扣减 iframe 内容高度");
   assert.equal(await page.locator(".mail-frame").evaluate(node => getComputedStyle(node).borderTopWidth), "1px");
-  assert.equal(imageRequests, 0, "打开邮件时远程图片不能加载");
-  assert.equal(await page.getByRole("button", { name: "显示图片", exact: true }).count(), 1, "禁图提示只能出现一次");
-  await Promise.all([
-    page.waitForRequest("https://tracker.test/ui-pixel"),
-    page.getByRole("button", { name: "显示图片", exact: true }).click(),
-  ]);
-  assert.equal(await page.locator(".imgbar").count(), 0);
-  await page.getByRole("button", { name: "删除", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "显示图片", exact: true }).count(), 0);
+  await page.locator(".mail-row").hover();
+  await page.locator(".mail-row").getByRole("button", { name: "删除", exact: true }).click();
   await page.getByText("已移入回收站", { exact: true }).waitFor();
   await page.getByRole("button", { name: "回收站", exact: true }).click();
   await page.getByRole("button", { name: /界面测试邮件/ }).click();
   await page.getByRole("button", { name: "彻底删除", exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "显示图片", exact: true }).count(), 1, "重新打开邮件恢复禁图");
+  await mailImage.waitFor();
   assert(await page.locator("#mark-all-read").isDisabled());
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
@@ -215,5 +250,5 @@ try {
   assert(await login.evaluate(() => (window as TurnstileHarness).visibleAtReset), "登录失败必须先显示挂件再重置");
   assert.deepEqual(loginErrors, []);
   await checkInteractions(browser, html);
-  console.log("通过：320–1440px 收件地址与附件布局、长标题操作栏、复制完整地址、禁图提示与主动加载、删除/恢复/原文导出、搜索乱序、手机导航、人机验证隐藏与失效恢复");
+  console.log("通过：320–1440px 列表复制验证码、详情收件人与时间、远程图片默认加载、列表删除与恢复、搜索乱序、手机导航、人机验证隐藏与失效恢复");
 } finally { await browser.close(); }

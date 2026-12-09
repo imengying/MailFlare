@@ -43,10 +43,6 @@ export interface AppState {
   loadingMore: boolean;
   /** 服务端搜索关键词。 */
   search: string;
-  /** 是否允许加载远程图片（默认禁止，防追踪像素）。 */
-  allowRemoteImages: boolean;
-  /** 两种正文都有时，是否改用纯文本显示。 */
-  plainText: boolean;
 }
 
 export function createState(): AppState {
@@ -63,7 +59,5 @@ export function createState(): AppState {
     switching: false,
     loadingMore: false,
     search: "",
-    allowRemoteImages: false,
-    plainText: false,
   };
 }

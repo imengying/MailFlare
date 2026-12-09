@@ -66,12 +66,10 @@ export async function checkInteractions(browser: Browser, html: string): Promise
   try {
     await page.getByRole("button", { name: /邮件 pending/ }).click();
     await page.locator(".notice").waitFor();
-    assert((await page.locator(".notice").textContent())?.includes("导出原文"));
+    assert((await page.locator(".notice").textContent())?.includes("系统正在重试"));
     assert.equal(await page.locator(".attachment-status").textContent(), "未保存");
-    emails.find(mail => mail.id === "pending")!.original_url = null;
-    await page.locator("#refresh").click();
-    await page.waitForFunction(() => !document.querySelector(".notice")?.textContent?.includes("导出原文"));
-    await page.getByRole("button", { name: "删除", exact: true }).click();
+    await page.locator(".mail-row").filter({ hasText: "邮件 pending" }).getByRole("button", { name: "删除", exact: true }).focus();
+    await page.keyboard.press("Enter");
     await page.getByText("已移入回收站", { exact: true }).waitFor();
     await page.getByRole("button", { name: "回收站", exact: true }).click();
     await page.getByRole("button", { name: /邮件 pending/ }).click();
@@ -82,13 +80,14 @@ export async function checkInteractions(browser: Browser, html: string): Promise
     assert((await page.locator(".notice").textContent())?.includes("期间无法恢复"));
     await page.getByRole("button", { name: "全部邮件", exact: true }).click();
     await page.getByRole("button", { name: /邮件 first/ }).click();
-    await page.getByRole("button", { name: "删除", exact: true }).click();
+    await page.locator(".mail-row").filter({ hasText: "邮件 first" }).getByRole("button", { name: "删除", exact: true }).focus();
+    await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "撤销", exact: true }).click();
     await page.getByText("已恢复到收件箱", { exact: true }).waitFor();
     assert.equal(emails.find(mail => mail.id === "first")!.deleted_at, null);
     assert.equal(mutations.filter(path => path === "POST /api/emails/first/restore").length, 1);
     assert.equal(await page.locator(".detail-subject").textContent(), "邮件 first");
-    await page.getByRole("button", { name: "删除", exact: true }).click();
+    await page.keyboard.press("Delete");
     failures.add("/api/emails/first/restore");
     await page.getByRole("button", { name: "撤销", exact: true }).click();
     await page.getByText("模拟请求失败", { exact: true }).waitFor();
@@ -107,10 +106,38 @@ export async function checkInteractions(browser: Browser, html: string): Promise
     assert(await page.locator("#settings-save").isEnabled());
     await page.locator("#bark-enabled").uncheck();
     assert(await page.locator("#settings-save").isDisabled());
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.locator("#site-name").fill("未保存的名称");
+      const layout = await page.locator("#settings-form").evaluate(form => {
+        const scroll = form.querySelector<HTMLElement>(".settings-content")!;
+        const save = form.querySelector<HTMLButtonElement>("#settings-save")!;
+        const beforeScroll = save.getBoundingClientRect().top;
+        scroll.scrollTop = scroll.scrollHeight;
+        const button = save.getBoundingClientRect();
+        const bounds = scroll.getBoundingClientRect();
+        const lastHint = form.querySelector("#page-size-max-hint")!.getBoundingClientRect();
+        return {
+          floating: getComputedStyle(save).position === "absolute" && button.top === beforeScroll
+            && button.right <= bounds.right && button.bottom < bounds.bottom,
+          lastFieldVisible: scroll.scrollTop > 0 && lastHint.top >= bounds.top && lastHint.bottom <= button.top,
+        };
+      });
+      assert(layout.floating && layout.lastFieldVisible, `${width}px: 保存按钮悬浮且末尾表单内容可滚动到按钮上方`);
+      if (width < 860) await page.locator("#settings-menu").click();
+      await page.getByRole("button", { name: "全部邮件", exact: true }).click();
+      await page.locator("#list-pane").waitFor({ state: "visible" });
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      assert.equal(await page.locator("#site-name").inputValue(), "", "离开时清空表单");
+      assert(!mutations.includes("PUT /api/settings"), "打开列表不提交设置");
+      if (width < 860) await page.locator("#toggle-sidebar").click();
+      await page.locator("#open-settings").click();
+      await page.locator("#settings-title").waitFor();
+      assert.equal(await page.locator("#site-name").inputValue(), "MailFlare", "重新打开时读取已保存设置");
+      assert(await page.locator("#settings-save").isDisabled());
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.locator("#site-name").fill("我的邮箱");
-    await page.locator("#open-settings").click();
-    await page.getByRole("button", { name: "取消", exact: true }).click();
-    assert.equal(await page.locator("#site-name").inputValue(), "我的邮箱");
     failures.add("/api/settings");
     await page.locator("#settings-save").click();
     await page.locator("#settings-err").getByText("模拟请求失败", { exact: true }).waitFor();
@@ -123,14 +150,13 @@ export async function checkInteractions(browser: Browser, html: string): Promise
     assert(await page.locator("#settings-dirty").isHidden());
     await page.locator("#site-name").fill("放弃这个名字");
     await page.locator("#open-settings").click();
-    await page.getByRole("button", { name: "放弃更改", exact: true }).click();
     await page.locator("#settings-view").waitFor({ state: "hidden" });
     await page.locator("#open-settings").click();
     await page.locator("#settings-title").waitFor();
     assert.equal(await page.locator("#site-name").inputValue(), "我的邮箱");
     assert(await page.locator("#settings-save").isDisabled());
     assert.deepEqual(errors, []);
-    console.log("通过：存储状态、撤销、设置修改还原/失败重试/保存/离开确认（Chromium）");
+    console.log("通过：存储状态、撤销、悬浮保存、离开设置直接丢弃草稿与保存失败重试（Chromium）");
   } finally { await page.close(); }
   await checkKeyboard(browser, html);
   await checkNavigation(browser, html);
@@ -163,20 +189,10 @@ async function checkNavigation(browser: Browser, html: string): Promise<void> {
     await page.locator("#open-settings").click();
     await page.locator("#site-name").fill("尚未保存");
     await page.goBack();
-    await page.getByRole("button", { name: "取消", exact: true }).click();
-    await page.waitForURL("**/#all/second");
-    assert.equal(await page.locator("#site-name").inputValue(), "尚未保存");
-    assert.equal(await page.evaluate(() => history.length), length, "取消返回应回到原条目");
-    await page.goBack();
-    await page.getByRole("dialog").waitFor();
-    await page.goForward();
-    await page.getByRole("button", { name: "取消", exact: true }).click();
-    await page.waitForURL("**/#all/second");
-    assert.equal(await page.locator("#site-name").inputValue(), "尚未保存", "确认期间返回原历史条目，取消后不得刷新丢失草稿");
-    await page.goBack();
-    await page.getByRole("button", { name: "放弃更改", exact: true }).click();
     await page.locator("#settings-view").waitFor({ state: "hidden" });
     assert.equal(new URL(page.url()).hash, "#all");
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    assert.equal(await page.locator("#site-name").inputValue(), "", "浏览器返回时丢弃草稿");
     await page.goForward();
     await page.locator(".detail-subject").getByText("邮件 second", { exact: true }).waitFor();
     await page.evaluate(() => { location.hash = "#all/missing"; });
@@ -199,7 +215,7 @@ async function checkNavigation(browser: Browser, html: string): Promise<void> {
     assert.equal(new URL(direct.page.url()).hash, "#all", "直接打开详情也能返回列表");
     assert.deepEqual(direct.errors, []);
   } finally { await direct.page.close(); }
-  console.log("通过：手机返回/前进/刷新、直接链接、取消离开设置、失效链接与回收站路由（Chromium）");
+  console.log("通过：手机返回/前进/刷新、直接链接、返回时丢弃草稿、失效链接与回收站路由（Chromium）");
 }
 
 async function checkKeyboard(browser: Browser, html: string): Promise<void> {
@@ -220,7 +236,7 @@ async function checkKeyboard(browser: Browser, html: string): Promise<void> {
     await page.locator("#search").focus();
     await page.keyboard.press("ArrowDown");
     assert.equal(await page.locator(".detail-subject").textContent(), "邮件 first");
-    await page.locator(".mail-item.selected").focus();
+    await page.locator('.mail-item[aria-current="true"]').focus();
     await page.keyboard.press("Control+j");
     assert.equal(await page.locator(".detail-subject").textContent(), "邮件 first");
     await page.keyboard.press("Delete");
@@ -238,6 +254,7 @@ async function checkKeyboard(browser: Browser, html: string): Promise<void> {
     await page.locator("#open-settings").click();
     await page.getByRole("button", { name: "回收站", exact: true }).click();
     await page.getByRole("button", { name: /邮件 purging/ }).click();
+    await page.getByRole("heading", { name: "邮件 purging", exact: true }).waitFor();
     assert.equal(await page.title(), "(1) 我的站点", "回收站仍使用收件箱未读总数");
     await page.keyboard.press("Delete");
     await page.getByRole("dialog").waitFor();

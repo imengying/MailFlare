@@ -10,7 +10,7 @@ import { create, el, formatTime } from "./dom.ts";
 import { icon } from "./icons.ts";
 import type { AppState } from "./state.ts";
 import { senderInitial, senderLabel, senderTone } from "./sender.ts";
-import { emptyState, skeletonRows } from "./ui.ts";
+import { copyText, emptyState, skeletonRows } from "./ui.ts";
 import { setUnreadTitle } from "./site-theme.ts";
 
 export interface ListHandlers {
@@ -41,8 +41,8 @@ function renderUnreadBadge(state: AppState): void {
 /** 渲染整个列表。 */
 export function renderList(state: AppState, handlers: ListHandlers): void {
   const pane = el<HTMLElement>("#list-pane");
-  const focusedId = pane.contains(document.activeElement)
-    ? (document.activeElement as HTMLElement).dataset["mailId"] : undefined;
+  const focusedButton = pane.querySelector<HTMLButtonElement>("button[data-mail-id]:focus");
+  const focusedId = focusedButton?.dataset["mailId"];
   renderUnreadBadge(state);
   const count = el<HTMLElement>("#list-count");
   count.hidden = state.items.length === 0;
@@ -101,8 +101,10 @@ export function renderList(state: AppState, handlers: ListHandlers): void {
 
   pane.replaceChildren(frag);
   if (focusedId) {
-    [...pane.querySelectorAll<HTMLButtonElement>(".mail-item")]
-      .find(row => row.dataset["mailId"] === focusedId)?.focus({ preventScroll: true });
+    const buttons = [...pane.querySelectorAll<HTMLButtonElement>("button[data-mail-id]")]
+      .filter(button => button.dataset["mailId"] === focusedId);
+    const target = buttons.find(button => button.className === focusedButton?.className) ?? buttons[0];
+    target?.focus({ preventScroll: true });
   }
 }
 
@@ -118,13 +120,16 @@ function buildRow(
   onOpen: (id: string) => void,
   quick?: QuickActions,
 ): HTMLElement {
-  const row = create("button", {
-    className: `mail-item${item.is_read ? "" : " unread"}${selected ? " selected" : ""}`,
+  const row = create("div", { className: `mail-row${item.is_read ? "" : " unread"}${selected ? " selected" : ""}` });
+  const open = create("button", {
+    className: "mail-item",
     type: "button",
+    textContent: item.subject || "(无主题)",
+    title: item.subject,
     ariaLabel: `${item.is_read ? "" : "未读，"}${item.sender || "未知发件人"}，${item.subject || "无主题"}${item.recipient ? `，收件地址：${item.recipient}` : ""}`,
   });
-  if (selected) row.setAttribute("aria-current", "true");
-  row.dataset["mailId"] = item.id;
+  if (selected) open.setAttribute("aria-current", "true");
+  open.dataset["mailId"] = item.id;
 
   const name = senderLabel(item.sender);
   row.append(create("span", {
@@ -132,8 +137,7 @@ function buildRow(
     textContent: senderInitial(item.sender),
     ariaHidden: "true",
   }));
-  // 整行是 <button>，里面只能放短语内容，所以结构层全部用 span，
-  // 由 CSS 决定各自的块级/弹性布局。
+  // 主题和验证码使用独立按钮，点击行内其他位置也可以打开邮件。
   const content = create("span", { className: "mail-content" });
   const head = create("span", { className: "row1" });
   head.append(
@@ -148,23 +152,23 @@ function buildRow(
   content.append(head);
 
   const subjectLine = create("span", { className: "mail-subject-line" });
-  subjectLine.append(create("span", { className: "subj", textContent: item.subject || "(无主题)", title: item.subject }));
-  if (item.otp_code) {
-    subjectLine.append(create("span", {
+  subjectLine.append(open);
+  const code = item.otp_code;
+  if (code) {
+    const copy = create("button", {
       className: "mail-otp",
-      textContent: item.otp_code,
-      title: `验证码：${item.otp_code}`,
-    }));
-    row.setAttribute("aria-label", `${row.getAttribute("aria-label")}，验证码：${item.otp_code}`);
+      type: "button",
+      title: `复制验证码 ${code}`,
+      ariaLabel: `复制验证码 ${code}`,
+    });
+    copy.dataset["mailId"] = item.id;
+    copy.append(create("span", { textContent: code }), icon("copy"));
+    copy.addEventListener("click", () => { void copyText(code, "验证码已复制"); });
+    subjectLine.append(copy);
   }
   content.append(subjectLine);
 
-  // 压缩空白后截断；`textContent` 赋值保证不会把预览当 HTML 解析。
-  content.append(create("span", {
-    className: "snippet",
-    textContent: item.preview.replace(/\s+/g, " ").trim().slice(0, 120) || "暂无正文预览",
-  }));
-  // 收件地址独占元信息行，避免被长摘要挤到只剩标签；域名也保留以区分多域邮箱。
+  // 收件地址独占元信息行，保留域名以区分多域邮箱。
   const footer = create("span", { className: "mail-footer" });
   if (item.recipient) {
     const to = create("span", { className: "mail-recipient", title: `收件地址：${item.recipient}` });
@@ -179,13 +183,15 @@ function buildRow(
     tag.append(icon("paperclip"), document.createTextNode(String(item.attachment_count)));
     footer.append(tag);
   }
-  if (footer.childElementCount > 0) content.append(footer);
+  if (footer.childElementCount > 0 || (code && quick)) content.append(footer);
   row.append(content);
-  row.addEventListener("click", () => onOpen(item.id));
+  row.addEventListener("click", event => {
+    if (event.target instanceof Element && event.target.closest("button:not(.mail-item)")) return;
+    open.focus({ preventScroll: true });
+    onOpen(item.id);
+  });
   if (!quick) return row;
 
-  // 快捷操作是行按钮的兄弟节点（button 不能嵌套），所以外面包一层。
-  const wrap = create("div", { className: "mail-row" });
   const actions = create("div", { className: "mail-row-actions" });
   if (!item.is_read) {
     const read = create("button", { className: "row-action", type: "button", ariaLabel: "标为已读", title: "标为已读" });
@@ -197,6 +203,6 @@ function buildRow(
   remove.append(icon("trash"));
   remove.addEventListener("click", () => quick.onDelete(item.id));
   actions.append(remove);
-  wrap.append(row, actions);
-  return wrap;
+  row.append(actions);
+  return row;
 }

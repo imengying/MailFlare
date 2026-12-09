@@ -1,4 +1,4 @@
-/** 同页邮件导航：URL 保存筛选、搜索和选中项；历史索引用于取消离开设置。 */
+/** 同页邮件导航：URL 保存筛选、搜索和选中项。 */
 import type { Filter } from "./state.ts";
 
 export interface MailRoute {
@@ -36,12 +36,8 @@ function historyEntry(): Entry | null {
 
 export class MailNavigation {
   private current: Entry;
-  private pending: Entry | null = null;
-  private deciding = false;
-  private restoring: number | null = null;
 
   constructor(
-    private readonly canLeave: () => Promise<boolean>,
     private readonly apply: (route: MailRoute) => Promise<void>,
     private readonly onError: (error: unknown) => void,
   ) {
@@ -74,7 +70,7 @@ export class MailNavigation {
   replace(route: MailRoute): void { this.write(route, true); }
 
   back(): void {
-    if (!this.route.id || this.deciding || this.restoring !== null) return;
+    if (!this.route.id) return;
     if (this.current.index > 0) history.back();
     else {
       this.replace({ ...this.route, id: null });
@@ -97,27 +93,8 @@ export class MailNavigation {
       target = { ...this.current, index: this.current.index + 1, hash, scroll: 0 };
       history.replaceState({ mailflare: target }, "", hash);
     }
-    if (this.restoring !== null) {
-      if (this.restoring === target.index) this.restoring = null;
-      return;
-    }
-    if (this.deciding) { this.pending = target; return; }
     if (target.index === this.current.index && target.hash === this.current.hash) return;
-    this.pending = target;
-    this.deciding = true;
-    let allowed = false;
-    try { allowed = await this.canLeave(); }
-    finally { this.deciding = false; }
-    const destination = this.pending!;
-    this.pending = null;
-    if (!allowed) {
-      if (destination.index === this.current.index) return;
-      // 回到原有历史条目，不 push 新条目，因此取消后前进/后退仍然对称。
-      this.restoring = this.current.index;
-      history.go(this.current.index - destination.index);
-      return;
-    }
-    this.current = destination;
+    this.current = target;
     await this.apply(this.route);
   }
 }

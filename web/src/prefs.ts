@@ -1,20 +1,9 @@
-/**
- * 界面偏好：主题与列表密度。
- *
- * 这两项只影响当前设备上的显示，和站点设置（存在 D1、跨设备同步）不是一回事，
- * 所以放 localStorage，不进 `/api/settings`。
- *
- * `<head>` 里有一小段内联脚本在首屏之前把同样的值写进 `<html>` 的
- * `data-theme` / `data-density`，避免刷新时闪一下默认主题；这里负责之后的切换。
- */
+/** 主题偏好保存在当前浏览器，首屏主题由模板中的内联脚本应用。 */
 
 /** 主题偏好：`system` 表示跟随系统。 */
 export type ThemePreference = "system" | "light" | "dark";
-/** 列表密度：`compact` 会隐藏摘要行。 */
-export type Density = "comfortable" | "compact";
 
 const THEME_KEY = "mf_theme";
-const DENSITY_KEY = "mf_density";
 
 /** 隐私模式等场景下 localStorage 可能抛异常，偏好退化成默认值即可。 */
 function read(key: string): string | null {
@@ -39,10 +28,6 @@ export function themePreference(): ThemePreference {
   return value === "light" || value === "dark" ? value : "system";
 }
 
-export function densityPreference(): Density {
-  return read(DENSITY_KEY) === "compact" ? "compact" : "comfortable";
-}
-
 /**
  * 把主题写进 `<html data-theme>`。
  *
@@ -60,15 +45,6 @@ export function applyTheme(preference: ThemePreference = themePreference()): voi
 export function setThemePreference(preference: ThemePreference): void {
   write(THEME_KEY, preference === "system" ? null : preference);
   applyTheme(preference);
-}
-
-export function applyDensity(density: Density = densityPreference()): void {
-  document.documentElement.dataset["density"] = density;
-}
-
-export function setDensity(density: Density): void {
-  write(DENSITY_KEY, density);
-  applyDensity(density);
 }
 
 /** 跟随系统时，系统主题在运行中切换要同步到界面。 */

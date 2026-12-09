@@ -26,18 +26,12 @@ use crate::util::{ok_json, query_i64, query_param};
 
 const DL_TICKET_TTL: i64 = 600;
 
-pub struct ApiCtx<'a> {
-    pub env: &'a Env,
+struct ApiCtx<'a> {
+    db: &'a D1Database,
     /// 环境变量里的登录凭证。
-    pub cfg: &'a Config,
+    cfg: &'a Config,
     /// D1 里的后台设置。
-    pub settings: &'a Settings,
-}
-
-impl<'a> ApiCtx<'a> {
-    fn db(&self) -> AppResult<D1Database> {
-        Ok(self.env.d1("DB")?)
-    }
+    settings: &'a Settings,
 }
 
 /// 前端与 API 同源部署，不需要 CORS。
@@ -47,15 +41,16 @@ pub async fn dispatch(mut req: Request, env: Env, path: &str) -> Response {
         Err(e) => return e.into_response(),
     };
     // 只有从未配置时使用默认值；存储故障不能悄悄关闭 Turnstile。
-    let settings = match env.d1("DB") {
-        Ok(db) => match config::load_settings(&db).await {
-            Ok(settings) => settings,
-            Err(e) => return e.into_response(),
-        },
+    let db = match env.d1("DB") {
+        Ok(db) => db,
         Err(e) => return AppError::from(e).into_response(),
     };
+    let settings = match config::load_settings(&db).await {
+        Ok(settings) => settings,
+        Err(e) => return e.into_response(),
+    };
     let ctx = ApiCtx {
-        env: &env,
+        db: &db,
         cfg: &cfg,
         settings: &settings,
     };
@@ -138,8 +133,7 @@ async fn route(req: &mut Request, ctx: &ApiCtx<'_>, path: &str) -> AppResult<Res
         // 否则会被当成 id 为 `read-all` 的单封邮件查询。
         "/api/emails/read-all" => {
             require_method(&method, worker::Method::Post)?;
-            let db = ctx.db()?;
-            let changed = db::mark_all_read(&db).await?;
+            let changed = db::mark_all_read(ctx.db).await?;
             Ok(ok_json(&serde_json::json!({ "updated": changed })))
         }
         "/api/settings/last-push" => {
@@ -151,7 +145,7 @@ async fn route(req: &mut Request, ctx: &ApiCtx<'_>, path: &str) -> AppResult<Res
             test_push(ctx).await
         }
         "/api/settings" => match method {
-            worker::Method::Get => get_settings(ctx).await,
+            worker::Method::Get => Ok(ok_json(&ctx.settings.redacted())),
             worker::Method::Put => put_settings(req, ctx).await,
             _ => Err(method_not_allowed()),
         },
@@ -171,9 +165,7 @@ async fn route(req: &mut Request, ctx: &ApiCtx<'_>, path: &str) -> AppResult<Res
                     (Some("restore"), worker::Method::Post) => restore_email(ctx, id).await,
                     (Some("purge"), worker::Method::Delete) => purge_email(ctx, id).await,
                     (Some("export"), worker::Method::Get) => {
-                        let email = db::get_email(&ctx.db()?, id)
-                            .await?
-                            .ok_or(AppError::NotFound)?;
+                        let email = db::get_email(ctx.db, id).await?.ok_or(AppError::NotFound)?;
                         Ok(ok_json(&email))
                     }
                     (Some("read"), worker::Method::Post) => mark_read(req, ctx, id).await,
@@ -248,7 +240,7 @@ async fn login(req: &mut Request, ctx: &ApiCtx<'_>) -> AppResult<Response> {
         .await
         .map_err(|_| AppError::BadRequest("请求体必须是 JSON".into()))?;
 
-    let db = ctx.db()?;
+    let db = ctx.db;
 
     // 在网络验证之前原子占用一次尝试，避免并发爆破绕过计数。
     let client_ip = req.headers().get("cf-connecting-ip").ok().flatten();
@@ -326,14 +318,13 @@ fn parse_cursor(raw: &str) -> Option<(i64, String)> {
 
 async fn list_emails(req: &Request, ctx: &ApiCtx<'_>) -> AppResult<Response> {
     let url = req.url()?;
+    let filter = query_param(&url, "filter");
 
-    let unread_only = matches!(
-        query_param(&url, "filter").as_deref(),
-        Some("unread") | Some("unseen")
-    ) || matches!(
-        query_param(&url, "unread").as_deref(),
-        Some("1") | Some("true")
-    );
+    let unread_only = matches!(filter.as_deref(), Some("unread") | Some("unseen"))
+        || matches!(
+            query_param(&url, "unread").as_deref(),
+            Some("1") | Some("true")
+        );
 
     let limit = query_i64(
         &url,
@@ -350,13 +341,12 @@ async fn list_emails(req: &Request, ctx: &ApiCtx<'_>) -> AppResult<Response> {
         .map(|q| q.trim().chars().take(120).collect::<String>())
         .filter(|q| !q.is_empty());
 
-    let db = ctx.db()?;
     let (items, next_cursor, unread) = db::list_emails(
-        &db,
+        ctx.db,
         &ListQuery {
             unread_only,
             include_unread_count: query_param(&url, "include_unread").as_deref() != Some("0"),
-            trash: query_param(&url, "filter").as_deref() == Some("trash"),
+            trash: filter.as_deref() == Some("trash"),
             cursor,
             limit,
             search,
@@ -391,14 +381,13 @@ struct AttachmentUrl {
 }
 
 async fn get_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
-    let db = ctx.db()?;
-    let Some(mut email) = db::get_email(&db, id).await? else {
+    let Some(mut email) = db::get_email(ctx.db, id).await? else {
         return Err(AppError::NotFound);
     };
 
     // 打开详情即标记已读（只写一次，避免每次 GET 都产生写放大）。
     if !email.is_read && email.deleted_at.is_none() {
-        db::set_read(&db, id, true).await?;
+        db::set_read(ctx.db, id, true).await?;
         email.is_read = true;
     }
 
@@ -531,29 +520,28 @@ async fn mark_read(req: &mut Request, ctx: &ApiCtx<'_>, id: &str) -> AppResult<R
     let body: Body = req.json().await.unwrap_or_default();
     let read = body.is_read.unwrap_or(true);
 
-    let db = ctx.db()?;
-    if !db::set_read(&db, id, read).await? {
+    if !db::set_read(ctx.db, id, read).await? {
         return Err(AppError::NotFound);
     }
     Ok(ok_json(&serde_json::json!({ "id": id, "is_read": read })))
 }
 
 async fn delete_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
-    if !db::set_deleted(&ctx.db()?, id, true).await? {
+    if !db::set_deleted(ctx.db, id, true).await? {
         return Err(AppError::NotFound);
     }
     Ok(ok_json(&serde_json::json!({ "id": id, "deleted": true })))
 }
 
 async fn restore_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
-    if !db::set_deleted(&ctx.db()?, id, false).await? {
+    if !db::set_deleted(ctx.db, id, false).await? {
         return Err(AppError::BadRequest("邮件不存在或正在彻底删除".into()));
     }
     Ok(ok_json(&serde_json::json!({ "id": id, "restored": true })))
 }
 
 async fn purge_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
-    let db = ctx.db()?;
+    let db = ctx.db;
     // 锁住回收站记录，阻止恢复与删除竞态；尚有恢复任务时不清理对象。
     let claim = db.prepare("UPDATE emails SET storage_status = 'purging' WHERE id = ?1 AND deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inbound_jobs WHERE id = ?1)")
         .bind_refs(&[worker::D1Type::Text(id)])?.run().await?;
@@ -562,7 +550,7 @@ async fn purge_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
             "请先移入回收站，并等待附件恢复完成后再彻底删除".into(),
         ));
     }
-    let email = db::get_email(&db, id).await?.ok_or(AppError::NotFound)?;
+    let email = db::get_email(db, id).await?.ok_or(AppError::NotFound)?;
     for att in &email.attachments {
         if att.stored {
             let key = if att.key.is_empty() {
@@ -586,9 +574,7 @@ async fn purge_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
 
 async fn get_original(req: &Request, ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
     auth::require_attachment_access(req, &req.url()?, ctx.cfg, id)?;
-    let email = db::get_email(&ctx.db()?, id)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let email = db::get_email(ctx.db, id).await?.ok_or(AppError::NotFound)?;
     let key = email.raw_key.ok_or(AppError::NotFound)?;
     let upstream = r2::get_attachment(ctx.settings, &key, None)
         .await?
@@ -624,8 +610,7 @@ async fn get_attachment(req: &Request, ctx: &ApiCtx<'_>, object_id: &str) -> App
     auth::require_attachment_access(req, &url, ctx.cfg, email_id)?;
 
     // 2. 查元数据，确认该附件确实属于这封邮件（防止越权探测任意 R2 key）。
-    let db = ctx.db()?;
-    let metas = db::get_attachments(&db, email_id)
+    let metas = db::get_attachments(ctx.db, email_id)
         .await?
         .ok_or(AppError::NotFound)?;
     let meta = metas
@@ -779,18 +764,12 @@ async fn test_push(ctx: &ApiCtx<'_>) -> AppResult<Response> {
     })))
 }
 
-async fn get_settings(ctx: &ApiCtx<'_>) -> AppResult<Response> {
-    // dispatch() 已经把设置读进 ctx.settings，这里直接用，不再查一次库。
-    Ok(ok_json(&ctx.settings.redacted()))
-}
-
 /// 最近一次验证码推送的结果。
 ///
 /// 单独一个接口而不是塞进 `/api/settings`：两者变化频率不同，
 /// 且推送结果属于「运行状态」，不是「配置」。
 async fn get_last_push(ctx: &ApiCtx<'_>) -> AppResult<Response> {
-    let db = ctx.db()?;
-    let log = crate::notify::load_push_log(&db).await;
+    let log = crate::notify::load_push_log(ctx.db).await;
     Ok(ok_json(&serde_json::json!({ "last_push": log })))
 }
 
@@ -893,8 +872,7 @@ async fn put_settings(req: &mut Request, ctx: &ApiCtx<'_>) -> AppResult<Response
         .await
         .map_err(|_| AppError::BadRequest("请求体必须是 JSON".into()))?;
 
-    let db = ctx.db()?;
-    let mut settings = config::load_settings(&db).await?;
+    let mut settings = config::load_settings(ctx.db).await?;
 
     // 布尔与数值：有值就覆盖。
     apply!(patch => settings;
@@ -1009,6 +987,6 @@ async fn put_settings(req: &mut Request, ctx: &ApiCtx<'_>) -> AppResult<Response
         ));
     }
 
-    config::save_settings(&db, &settings).await?;
+    config::save_settings(ctx.db, &settings).await?;
     Ok(ok_json(&settings.redacted()))
 }

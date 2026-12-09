@@ -38,20 +38,24 @@ function iconSvg({ size, padding, radius }: { size: number; padding: number; rad
 
 await mkdir(OUT, { recursive: true });
 
+const pwaIcons = [
+  { file: "icon-192.png", size: 192, padding: 0.2, radius: 42 },
+  { file: "icon-512.png", size: 512, padding: 0.2, radius: 112 },
+];
 const targets = [
-  { file: "favicon.svg", svg: iconSvg({ size: 64, padding: 0.2, radius: 14 }) },
-  { file: "icon-192.png", svg: iconSvg({ size: 192, padding: 0.2, radius: 42 }) },
-  { file: "icon-512.png", svg: iconSvg({ size: 512, padding: 0.2, radius: 112 }) },
+  { file: "favicon.svg", size: 64, padding: 0.2, radius: 14 },
+  ...pwaIcons,
   // 主屏图标由系统自己裁圆角，所以底板铺满、不留透明边。
-  { file: "apple-touch-icon.png", svg: iconSvg({ size: 180, padding: 0.24, radius: 0 }) },
+  { file: "apple-touch-icon.png", size: 180, padding: 0.24, radius: 0 },
 ];
 
 for (const target of targets) {
   const path = resolve(OUT, target.file);
+  const svg = iconSvg(target);
   if (target.file.endsWith(".svg")) {
-    await writeFile(path, target.svg, "utf8");
+    await writeFile(path, svg, "utf8");
   } else {
-    await sharp(Buffer.from(target.svg)).png().toFile(path);
+    await sharp(Buffer.from(svg)).png().toFile(path);
   }
   console.log(`✔ public/${target.file}`);
 }
@@ -67,10 +71,12 @@ const manifest = {
   orientation: "any",
   background_color: "#f3f5fa",
   theme_color: "#5268df",
-  icons: [
-    { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-    { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
-  ],
+  icons: pwaIcons.map(({ file, size }) => ({
+    src: `/${file}`,
+    sizes: `${size}x${size}`,
+    type: "image/png",
+    purpose: "any",
+  })),
 };
 await writeFile(resolve(OUT, "manifest.webmanifest"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 console.log("✔ public/manifest.webmanifest");

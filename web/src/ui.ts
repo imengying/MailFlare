@@ -110,7 +110,7 @@ export function emptyState(
 
 export function skeletonRows(count: number): HTMLElement[] {
   return Array.from({ length: count }, () => {
-    const row = create("div", { className: "mail-item skeleton-row", ariaHidden: "true" });
+    const row = create("div", { className: "skeleton-row", ariaHidden: "true" });
     // 头像占位与真实行同宽，加载完成时文字不会横向跳一下。
     const content = create("div", { className: "mail-content" });
     content.append(

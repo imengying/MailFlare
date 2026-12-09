@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <script>
-  // 首屏之前定下主题与密度，避免刷新时闪一下默认外观。
+  // 首屏之前定下主题，避免刷新时闪一下默认外观。
   // 这里和 web/src/prefs.ts 读同一组 localStorage 键；逻辑故意保持极简。
   (function () {
     try {
@@ -23,7 +23,6 @@
       var dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
       var root = document.documentElement;
       root.dataset.theme = dark ? "dark" : "light";
-      root.dataset.density = localStorage.getItem("mf_density") === "compact" ? "compact" : "comfortable";
       var meta = document.querySelector('meta[name="theme-color"]');
       if (meta) meta.content = dark ? "#101218" : "#f3f5fa";
     } catch (e) {
@@ -271,8 +270,6 @@
   .nav-item:hover .icon { color: var(--text-dim); }
   .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   .nav-item.active .icon { color: var(--accent); }
-  .nav-item .count.quiet { background: var(--surface-3); color: var(--text-dim); }
-  .nav-item.active .count.quiet { background: var(--accent); color: var(--on-accent); }
   .nav-item .count { margin-left: auto; font-size: 10.5px; line-height: 18px; background: var(--accent); color: var(--on-accent); padding: 0 6px; border-radius: 99px; min-width: 20px; text-align: center; font-variant-numeric: tabular-nums; }
   .nav-item.active .count { background: var(--accent); }
   #sidebar .spacer { flex: 1; min-height: 20px; }
@@ -303,49 +300,48 @@
   .list-pane { border-right: 1px solid var(--border); overflow-y: auto; overscroll-behavior: contain; background: var(--surface); min-width: 0; min-height: 0; }
   .detail-pane, #settings-view { min-width: 0; min-height: 0; }
   .detail-pane { overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; background: var(--surface); }
-  .mail-item { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; width: 100%; text-align: left; border: none; background: transparent; padding: 15px 16px 13px; border-bottom: 1px solid var(--border); color: inherit; position: relative; transition: background .15s; }
-  .mail-item:hover { background: var(--surface-2); }
-  .mail-item.selected { background: var(--accent-soft); }
-  .mail-item.selected::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
-  .mail-item:focus-visible { outline-offset: -3px; border-radius: 0; }
+  .mail-row, .skeleton-row { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; padding: 10px 16px 9px; border-bottom: 1px solid var(--border); }
+  .mail-row { position: relative; cursor: pointer; transition: background .15s; }
+  .mail-row:hover { background: var(--surface-2); }
+  .mail-row.selected { background: var(--accent-soft); }
+  .mail-row.selected::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
+  .mail-row:has(.mail-item:focus-visible) { outline: 2px solid var(--accent); outline-offset: -3px; }
+  .mail-item:focus-visible { outline: none; }
   .mail-content { min-width: 0; }
   .mail-avatar { display: grid; place-items: center; width: 32px; height: 32px; margin-top: 1px; border-radius: 50%; background: var(--avatar-blue-bg); color: var(--avatar-blue-fg); font-size: 12px; font-weight: 650; letter-spacing: .1px; }
   .mail-avatar.tone-1 { background: var(--avatar-teal-bg); color: var(--avatar-teal-fg); }
   .mail-avatar.tone-2 { background: var(--avatar-violet-bg); color: var(--avatar-violet-fg); }
   .mail-avatar.tone-3 { background: var(--avatar-amber-bg); color: var(--avatar-amber-fg); }
-  .mail-item .row1 { display: flex; align-items: center; gap: 7px; min-height: 19px; }
-  .mail-item .from { font-weight: 550; font-size: 13px; color: var(--text-dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mail-item .when { font-size: 11px; color: var(--text-faint); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .mail-row .row1 { display: flex; align-items: center; gap: 7px; min-height: 19px; }
+  .mail-row .from { font-weight: 550; font-size: 13px; color: var(--text-dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mail-row .when { font-size: 11px; color: var(--text-faint); flex-shrink: 0; font-variant-numeric: tabular-nums; }
   .mail-subject-line { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-width: 0; }
-  .mail-item .subj { flex: 1; min-width: 0; font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mail-otp { flex: 0 0 auto; max-width: 55%; padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--accent); font: 600 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mail-item .snippet { display: block; font-size: 12px; color: var(--text-faint); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mail-footer { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 7px; font-size: 11px; color: var(--text-dim); }
+  .mail-item { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; text-align: left; font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mail-otp { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; min-width: 0; max-width: 55%; padding: 1px 6px; border: 1px solid var(--accent-ring); border-radius: 6px; background: var(--accent-soft); color: var(--accent); font: 600 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .mail-otp:hover { background: var(--surface); border-color: var(--accent); }
+  .mail-otp > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mail-otp .icon { width: 13px; height: 13px; }
+  .mail-footer { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 4px; font-size: 11px; color: var(--text-dim); }
   .mail-recipient { display: flex; align-items: baseline; gap: 6px; flex: 1; min-width: 0; }
   .recipient-label { flex-shrink: 0; color: var(--text-faint); font-size: 10px; }
   .recipient-address { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .attachment-tag { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; margin-left: auto; color: var(--text-faint); font-size: 11px; }
   .attachment-tag .icon { width: 12px; height: 12px; }
-  .mail-item.unread .from, .mail-item.unread .subj { color: var(--text); font-weight: 650; }
+  .mail-row.unread .from, .mail-row.unread .mail-item { color: var(--text); font-weight: 650; }
   .unread-dot { position: absolute; left: 6px; top: 29px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
-  .mail-item:not(.unread) .unread-dot { display: none; }
-  /* 快捷操作是行按钮的兄弟节点（button 不能嵌套），所以外面包一层。
-     放在行尾右侧；出现时把收件地址的右侧留白让出来，不遮内容。 */
-  .mail-row { position: relative; }
+  .mail-row:not(.unread) .unread-dot { display: none; }
   .mail-row-actions { position: absolute; bottom: 9px; right: 12px; z-index: 1; display: flex; gap: 4px; visibility: hidden; opacity: 0; transition: opacity .12s; }
   .mail-row:hover .mail-row-actions, .mail-row:focus-within .mail-row-actions { visibility: visible; opacity: 1; }
-  /* 两个按钮约 64px；hover 时让收件地址提前省略。 */
-  .mail-row:hover .mail-footer, .mail-row:focus-within .mail-footer { padding-right: 68px; }
   .row-action { display: grid; place-items: center; width: 28px; min-height: 28px; padding: 5px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--text-dim); box-shadow: var(--shadow); }
   .row-action:hover { color: var(--text); border-color: var(--border-strong); }
   .row-action.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
   .row-action .icon { width: 15px; height: 15px; }
-  /* 触屏没有 hover：快捷操作藏起来，避免误触，详情页里仍可操作。 */
-  @media (pointer: coarse) { .mail-row-actions { display: none; } }
-  /* 紧凑密度：去掉摘要行，行高收紧，一屏能多看几封。 */
-  :root[data-density="compact"] .mail-item { padding-block: 10px 9px; }
-  :root[data-density="compact"] .mail-item .snippet { display: none; }
-  :root[data-density="compact"] .mail-footer { margin-top: 4px; }
+  @media (pointer: fine) {
+    .mail-row:has(.mail-row-actions):is(:hover, :focus-within) .mail-footer { padding-right: 68px; }
+    /* 给行尾按钮留足高度，避免盖到上一行的验证码。 */
+    .mail-row:has(.mail-otp):has(.mail-row-actions) .mail-footer { min-height: 24px; }
+  }
+  @media (pointer: coarse) { .mail-row-actions, .mail-footer:empty { display: none; } }
   .load-more { width: calc(100% - 32px); margin: 16px; }
   .list-pane.is-switching { opacity: .55; }
   .list-pane { transition: opacity .12s ease; }
@@ -365,37 +361,31 @@
   .detail-toolbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-height: 52px; padding: 8px 20px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; margin-left: auto; }
   .action-divider { flex: 0 0 1px; height: 18px; margin: 0 4px; background: var(--border); }
-  .detail-actions a:hover { text-decoration: none; }
   .detail-actions .btn.danger:hover { background: var(--danger-soft); color: var(--danger); }
   .detail-head { flex-shrink: 0; padding: 24px 28px; border-bottom: 1px solid var(--border); }
   .detail-subject { min-width: 0; font-size: 22px; font-weight: 650; line-height: 1.5; letter-spacing: -.45px; margin: 0; overflow-wrap: anywhere; }
   .otp-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-top: 18px; padding: 14px 16px; border: 1px solid var(--accent-ring); border-radius: 10px; background: var(--accent-soft); }
   .otp-label { font-size: 12px; color: var(--text-dim); }
-  /* 验证码本身决定宽度，「复制」紧跟在后面；超宽屏上不被 flex: 1 推到最右。 */
   .otp-code { flex: 0 1 auto; min-width: 0; font: 650 28px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; letter-spacing: .08em; color: var(--accent); overflow-wrap: anywhere; user-select: all; }
   .otp-bar .btn { flex-shrink: 0; margin-right: auto; }
   .detail-meta { display: flex; align-items: flex-start; gap: 12px; margin-top: 20px; }
   .detail-avatar { flex-shrink: 0; width: 36px; height: 36px; }
-  .detail-info { min-width: 0; flex: 1; }
-  .meta-line { font-size: 12px; color: var(--text-dim); display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; margin: 0; }
+  .detail-info { display: grid; gap: 4px; min-width: 0; flex: 1; }
+  .meta-sender, .meta-delivery { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .meta-line { font-size: 12px; color: var(--text-dim); display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px; min-width: 0; margin: 0; }
   .meta-line dt { color: var(--text-faint); }
   .meta-line dd { margin: 0; overflow-wrap: anywhere; }
-  .recipient-value { display: flex; align-items: flex-start; gap: 6px; }
-  .recipient-value > span { min-width: 0; }
-  .btn.copy-address { flex: 0 0 auto; min-height: 24px; width: 24px; padding: 4px; margin-top: -3px; }
+  .recipient-value { display: flex; align-items: center; gap: 4px; }
+  .recipient-value > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .btn.copy-address { flex: 0 0 auto; min-height: 24px; width: 24px; padding: 4px; }
   .copy-address .icon { width: 14px; height: 14px; }
-  .meta-time { margin-top: 6px; font-size: 11.5px; color: var(--text-faint); }
-  .push-badge { display: inline-flex; align-items: center; margin-left: 8px; padding: 1px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .2px; cursor: default; }
+  .meta-time { flex: 0 0 auto; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-faint); }
+  .push-badge { display: inline-flex; align-items: center; flex: 0 0 auto; padding: 1px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .2px; cursor: default; }
   .push-badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
   .push-badge.failed { color: var(--danger); background: var(--danger-soft); }
   .body-wrap { width: 100%; max-width: 1000px; margin: 0 auto; padding: 24px 28px 40px; }
   .body-scroll { min-height: 240px; }
   .text-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.85; margin: 0; }
-  /* 邮件正文里的「HTML / 纯文本」切换，只在两种正文都有时出现。 */
-  .view-switch { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
-  .view-switch button { min-height: 28px; padding: 4px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--text-dim); font-size: 12.5px; font-weight: 550; }
-  .view-switch button:hover { color: var(--text); }
-  .view-switch button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
   .mail-frame { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--mail-paper, #fff); }
   iframe.mail-html { width: 100%; border: 0; background: var(--mail-paper, #fff); min-height: 320px; display: block; }
   .detail-refresh { display: none; }
@@ -412,7 +402,6 @@
   .att-main > .icon.tone-archive { background: var(--avatar-amber-bg); color: var(--avatar-amber-fg); }
   .att-main > .icon.tone-text { background: var(--avatar-blue-bg); color: var(--avatar-blue-fg); }
   .att-main > .icon.tone-media { background: var(--avatar-violet-bg); color: var(--avatar-violet-fg); }
-  .att .att-actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
   .att .att-action { width: 30px; min-height: 30px; padding: 6px; }
   .att .att-action .icon { width: 15px; height: 15px; }
   .att-preview { display: flex; align-items: center; justify-content: center; margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
@@ -431,14 +420,15 @@
   .att.missing { border-style: dashed; }
   .attachment-status { align-self: flex-start; margin-top: 4px; padding: 1px 6px; border-radius: 4px; background: var(--avatar-amber-bg); color: var(--avatar-amber-fg); font-size: 11px; }
   .attachment-help { color: var(--text-dim); font-size: 12px; overflow-wrap: anywhere; }
-  .imgbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 16px; font-size: 12px; background: var(--accent-soft); border-radius: 9px; color: var(--text-dim); }
-  .imgbar > span { display: inline-flex; align-items: center; gap: 8px; }
-  .imgbar .icon { width: 16px; height: 16px; color: var(--accent); }
-  .imgbar button { margin-left: auto; }
   .detail-back { display: none; }
 
   #settings-view { position: relative; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
-  .settings-form { position: relative; width: min(1440px, 100%); height: 100%; min-height: 0; margin: 0 auto; display: flex; flex-direction: column; }
+  .settings-form {
+    --settings-save-right: 36px;
+    --settings-save-bottom: max(16px, env(safe-area-inset-bottom));
+    --settings-scroll-bottom: calc(var(--settings-save-bottom) + 60px);
+    position: relative; width: min(1440px, 100%); height: 100%; min-height: 0; margin: 0 auto; display: flex; flex-direction: column;
+  }
   .settings-head { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 14px 36px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(16px); flex-shrink: 0; }
   .settings-heading { flex: 1; min-width: 0; }
   .settings-heading h2 { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 650; letter-spacing: -.25px; }
@@ -446,16 +436,13 @@
   .settings-menu { display: none; flex-shrink: 0; }
   .settings-error { margin: 0 36px 16px; padding: 10px 12px; border-radius: 9px; background: var(--danger-soft); flex-shrink: 0; }
   .settings-error:empty { display: none; }
-  /* 分区导航：点一下滚到对应分区，当前分区高亮。 */
-  .settings-nav { display: flex; gap: 6px; padding: 10px 36px; overflow-x: auto; border-bottom: 1px solid var(--border); background: var(--surface); flex-shrink: 0; scrollbar-width: none; }
-  .settings-nav::-webkit-scrollbar { display: none; }
-  .settings-chip { flex: 0 0 auto; min-height: 30px; padding: 5px 12px; border-radius: 99px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-dim); font-size: 12.5px; font-weight: 550; white-space: nowrap; }
-  .settings-chip:hover { color: var(--text); border-color: var(--border-strong); }
-  .settings-chip.active { background: var(--accent-soft); border-color: var(--accent-ring); color: var(--accent); }
-  .settings-content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-template-rows: none; grid-auto-rows: max-content; align-content: start; gap: 14px; padding: 16px 36px 28px; }
-  /* 保存栏在文档流里，不盖住表单内容。 */
-  .settings-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 12px 36px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
-  .settings-section { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow); overflow: hidden; scroll-margin-top: 16px; }
+  .settings-content {
+    flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    display: grid; grid-auto-rows: max-content; align-content: start; gap: 14px;
+    padding: 16px 36px var(--settings-scroll-bottom);
+    scroll-padding-bottom: var(--settings-scroll-bottom);
+  }
+  .settings-section { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }
   .settings-section::before { content: ""; position: absolute; inset: 0 0 auto; height: 1px; background: linear-gradient(90deg, var(--accent-ring), transparent 70%); }
   .settings-section-head { display: flex; align-items: flex-start; gap: 12px; padding: 20px 22px 17px; }
   .settings-section-text { min-width: 0; flex: 1; }
@@ -500,12 +487,12 @@
   .channel-head .switch { gap: 7px; }
   .channel-head .switch label { font-size: 12px; color: var(--text-dim); }
   #settings-save {
+    position: absolute; z-index: 2; right: var(--settings-save-right); bottom: var(--settings-save-bottom);
     min-height: 44px; padding: 11px 21px; border-radius: 12px;
     box-shadow: 0 10px 28px -9px var(--accent), 0 4px 12px rgba(24, 31, 56, .16);
   }
   #settings-save:hover:not(:disabled) { box-shadow: 0 13px 32px -9px var(--accent), 0 5px 14px rgba(24, 31, 56, .2); }
   .sidebar-close { display: none; margin-left: auto; flex-shrink: 0; }
-  /* 主题与密度各占一行：两列会把按钮压窄，文字被挤成竖排。 */
   .sidebar-prefs { display: grid; gap: 3px; }
   .password-field { position: relative; display: flex; align-items: center; }
   .password-field .input { padding-right: 44px; }
@@ -528,8 +515,6 @@
   .toast-action { flex-shrink: 0; border: 0; border-radius: 6px; background: var(--surface); color: var(--text); padding: 6px 10px; font-size: 12px; font-weight: 650; }
   .toast-action:disabled { opacity: .65; cursor: wait; }
   .skeleton { background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%); background-size: 300% 100%; animation: sk 1.4s ease infinite; border-radius: 6px; }
-  .mail-item.skeleton-row { grid-template-columns: 32px minmax(0, 1fr); }
-  .mail-item.skeleton-row:hover { background: transparent; }
   .skeleton-avatar { width: 32px; height: 32px; border-radius: 50%; }
   @keyframes sk { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 
@@ -567,7 +552,7 @@
     .toolbar-heading { display: flex; align-items: baseline; gap: 8px; }
     .toolbar .title { font-size: 16px; line-height: 1.3; }
     .search { flex: 0 1 210px; }
-    .mail-item { grid-template-columns: 34px minmax(0, 1fr); gap: 10px; padding: 15px 16px; }
+    .mail-row, .skeleton-row { grid-template-columns: 34px minmax(0, 1fr); }
     .mail-avatar { width: 34px; height: 34px; }
     .detail-back { display: inline-flex; flex-shrink: 0; }
     .detail-refresh { display: inline-flex; }
@@ -580,7 +565,7 @@
     .detail-subject { font-size: 19px; }
     .body-wrap { padding: 16px 12px 32px; }
     .settings-head { padding-inline: 22px; }
-    .settings-nav, .settings-foot { padding-inline: 22px; }
+    .settings-form { --settings-save-right: 22px; }
     .settings-content { padding-inline: 22px; }
     .settings-error { margin-inline: 22px; }
   }
@@ -601,19 +586,15 @@
     .detail-toolbar { padding: 8px; gap: 4px; }
     .detail-actions { gap: 2px; justify-content: flex-end; }
     .detail-actions .btn, .detail-back { padding: 7px 8px; font-size: 12px; }
-    .detail-actions .compact-action { min-width: 38px; min-height: 38px; padding: 9px; }
-    .detail-actions .compact-action .action-label { display: none; }
     .detail-meta { margin-top: 16px; gap: 10px; }
     .detail-avatar { width: 32px; height: 32px; }
-    .meta-line { gap: 6px 8px; }
     .body-wrap { padding: 14px 8px 28px; }
     .attachment-list { grid-template-columns: 1fr; }
-    .imgbar > span { align-items: flex-start; flex: 1 1 160px; }
     .settings-head { min-height: 64px; padding: 11px 16px; }
     .settings-heading h2 { font-size: 16px; }
     .settings-error { margin: 0 16px 14px; }
-    .settings-nav, .settings-foot { padding-inline: 16px; }
-    .settings-content { gap: 12px; padding: 12px 12px 24px; }
+    .settings-form { --settings-save-right: 16px; }
+    .settings-content { gap: 12px; padding-top: 12px; padding-inline: 12px; }
     .settings-section-head { padding: 17px 16px 14px; }
     .settings-section-body { padding: 0 16px 18px; }
     .media-preview { width: 44px; height: 44px; }
@@ -702,10 +683,9 @@
     </nav>
     <div class="spacer"></div>
     <div class="sidebar-footer">
-      <!-- 主题与密度只影响本机显示，不进站点设置。 -->
+      <!-- 主题只影响本机显示，不进站点设置。 -->
       <div class="sidebar-prefs">
         <button class="nav-item" id="toggle-theme" type="button"><span data-icon="palette"></span><span class="nav-label">主题</span></button>
-        <button class="nav-item" id="toggle-density" type="button"><span data-icon="sliders"></span><span class="nav-label">密度</span></button>
       </div>
       <button class="nav-item" id="open-settings"><span data-icon="settings"></span><span class="nav-label">设置</span></button>
       <button class="nav-item" id="logout"><span data-icon="logout"></span><span class="nav-label">退出登录</span></button>
@@ -738,10 +718,9 @@
               <p class="settings-dirty" id="settings-dirty" role="status" aria-live="polite" hidden>有未保存更改</p>
             </div>
           </header>
-          <nav class="settings-nav" id="settings-nav" aria-label="设置分区"></nav>
           <p class="err settings-error" id="settings-err" role="alert"></p>
           <div class="settings-content">
-            <section class="settings-section" id="settings-appearance" data-title="外观">
+            <section class="settings-section">
               <header class="settings-section-head">
                 <span class="settings-section-icon"><span data-icon="palette"></span></span>
                 <div class="settings-section-text">
@@ -777,7 +756,7 @@
               </div>
             </section>
 
-            <section class="settings-section" id="settings-security" data-title="安全">
+            <section class="settings-section">
               <header class="settings-section-head">
                 <span class="settings-section-icon"><span data-icon="shield"></span></span>
                 <div class="settings-section-text">
@@ -797,7 +776,7 @@
               </div>
             </section>
 
-            <section class="settings-section" id="settings-notify" data-title="消息通知">
+            <section class="settings-section">
               <header class="settings-section-head">
                 <span class="settings-section-icon"><span data-icon="bell"></span></span>
                 <div class="settings-section-text">
@@ -845,7 +824,7 @@
               </div>
             </section>
 
-            <section class="settings-section" id="settings-storage" data-title="附件存储">
+            <section class="settings-section">
               <header class="settings-section-head">
                 <span class="settings-section-icon"><span data-icon="database"></span></span>
                 <div class="settings-section-text">
@@ -873,7 +852,7 @@
               </div>
             </section>
 
-            <section class="settings-section" id="settings-filter" data-title="收信过滤">
+            <section class="settings-section">
               <header class="settings-section-head">
                 <span class="settings-section-icon"><span data-icon="filter"></span></span>
                 <div class="settings-section-text">
@@ -895,7 +874,7 @@
               </div>
             </section>
 
-            <section class="settings-section" id="settings-limits" data-title="收信限制">
+            <section class="settings-section">
               <header class="settings-section-head">
                 <span class="settings-section-icon"><span data-icon="inbox"></span></span>
                 <div class="settings-section-text">
@@ -927,7 +906,7 @@
               </div>
             </section>
 
-            <section class="settings-section" id="settings-list" data-title="邮件列表">
+            <section class="settings-section">
               <header class="settings-section-head">
                 <span class="settings-section-icon"><span data-icon="sliders"></span></span>
                 <div class="settings-section-text">
@@ -949,9 +928,7 @@
               </div>
             </section>
           </div>
-          <footer class="settings-foot">
-            <button class="btn primary" type="submit" id="settings-save" disabled><span data-icon="check"></span>保存</button>
-          </footer>
+          <button class="btn primary" type="submit" id="settings-save" disabled><span data-icon="check"></span>保存</button>
         </form>
       </section>
     </div>

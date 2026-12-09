@@ -6,12 +6,11 @@ import type { SettingsPatch, SettingsView } from "./api-types.ts";
 import type { ApiClient } from "./api-client.ts";
 import { el, isMobile, prefersReducedMotion } from "./dom.ts";
 import { icon, type IconName } from "./icons.ts";
-import { confirmDialog } from "./ui.ts";
+import { toast } from "./ui.ts";
 
 export interface SettingsController {
   open(): Promise<void>;
-  /** 返回 false 表示取消关闭或正在保存。 */
-  close(): Promise<boolean>;
+  close(): void;
   /** 保存后停留在设置工作区。 */
   save(): Promise<void>;
   isOpen(): boolean;
@@ -46,14 +45,12 @@ export function createSettingsController(
   const errBox = (): HTMLElement => el<HTMLElement>("#settings-err");
   const text = (sel: string): HTMLInputElement => el<HTMLInputElement>(sel);
   const area = (sel: string): HTMLTextAreaElement => el<HTMLTextAreaElement>(sel);
-  const num = (sel: string): HTMLInputElement => el<HTMLInputElement>(sel);
   const check = (sel: string): HTMLInputElement => el<HTMLInputElement>(sel);
 
   let opened = false;
   let dirty = false;
   let loading = false;
   let saving = false;
-  let confirming = false;
   let requestVersion = 0;
   let saveVersion = 0;
   let baseline = "";
@@ -78,30 +75,21 @@ export function createSettingsController(
     }
   };
 
-  const close = async (): Promise<boolean> => {
-    if (saving || confirming) return false;
-    if (!opened) {
-      requestVersion += 1;
-      loading = false;
-      return true;
-    }
-    if (dirty) {
-      confirming = true;
-      try {
-        const discard = await confirmDialog(
-          "放弃未保存的更改？",
-          "当前设置尚未保存，返回邮件后将丢失这些修改。",
-          "放弃更改",
-        );
-        if (!discard) return false;
-      } finally {
-        confirming = false;
-      }
-    }
-    requestVersion += 1;
+  const clearForm = (): void => {
+    form().reset();
+    loaded = false;
+    loadedSettings = null;
+    baseline = "";
     setDirty(false);
-    show(false);
-    return true;
+    refreshMeta();
+  };
+
+  const close = (): void => {
+    if (!opened && !loading) return;
+    requestVersion += 1;
+    loading = false;
+    clearForm();
+    if (opened) show(false);
   };
 
   const updateDirty = (): void => {
@@ -110,58 +98,7 @@ export function createSettingsController(
   form().addEventListener("input", updateDirty);
   form().addEventListener("change", updateDirty);
 
-  // ---- 分区导航 ---------------------------------------------------------
-  // 分区是模板里的静态结构，导航只建一次；滚动时同步高亮当前分区。
   const content = (): HTMLElement => el<HTMLElement>(".settings-content");
-  const sections = (): HTMLElement[] => [...view().querySelectorAll<HTMLElement>(".settings-section[data-title]")];
-
-  const setActiveChip = (id: string | null): void => {
-    for (const chip of el<HTMLElement>("#settings-nav").querySelectorAll<HTMLButtonElement>(".settings-chip")) {
-      const active = chip.dataset["target"] === id;
-      chip.classList.toggle("active", active);
-      if (active) chip.setAttribute("aria-current", "true");
-      else chip.removeAttribute("aria-current");
-    }
-  };
-
-  const buildNav = (): void => {
-    const bar = el<HTMLElement>("#settings-nav");
-    if (bar.childElementCount > 0) return;
-    for (const section of sections()) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "settings-chip";
-      chip.textContent = section.dataset["title"] ?? "";
-      chip.dataset["target"] = section.id;
-      chip.addEventListener("click", () => {
-        // scroll-margin-top 负责留出顶部间距。
-        section.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-      });
-      bar.append(chip);
-    }
-  };
-
-  let scrollFrame = 0;
-  content().addEventListener("scroll", () => {
-    if (scrollFrame !== 0) return;
-    scrollFrame = requestAnimationFrame(() => {
-      scrollFrame = 0;
-      const box = content();
-      const all = sections();
-      if (all.length === 0) return;
-      // 滚到底时最后一段可能永远到不了顶部，单独处理。
-      if (box.scrollTop + box.clientHeight >= box.scrollHeight - 2) {
-        setActiveChip(all[all.length - 1]!.id);
-        return;
-      }
-      const top = box.getBoundingClientRect().top;
-      let active = all[0]!.id;
-      for (const section of all) {
-        if (section.getBoundingClientRect().top - top <= 40) active = section.id;
-      }
-      setActiveChip(active);
-    });
-  }, { passive: true });
 
   // ---- 分区状态徽标 -----------------------------------------------------
   // 之前只能靠读 placeholder 判断「配了没有」，现在直接标在分区标题旁。
@@ -181,7 +118,10 @@ export function createSettingsController(
 
   const updateBadges = (): void => {
     const saved = loadedSettings;
-    if (!saved) return;
+    if (!saved) {
+      view().querySelectorAll<HTMLElement>("[data-badge]").forEach(node => { node.hidden = true; });
+      return;
+    }
 
     const custom = text("#site-logo").value.trim() !== "" || text("#site-background").value.trim() !== "";
     setBadge("appearance", custom ? { text: "已自定义", tone: "ok" } : null);
@@ -440,13 +380,13 @@ export function createSettingsController(
     area("#blocked-senders").value = settings.blocked_senders.join("\n");
     area("#allowed-recipients").value = settings.allowed_recipients.join("\n");
 
-    num("#max-message").value = String(Math.round(settings.max_message_bytes / MB));
-    num("#max-body").value = String(Math.round(settings.max_body_bytes / KB));
-    num("#max-attachment").value = String(Math.round(settings.max_attachment_bytes / MB));
-    num("#r2-concurrency").value = String(settings.r2_concurrency);
+    text("#max-message").value = String(Math.round(settings.max_message_bytes / MB));
+    text("#max-body").value = String(Math.round(settings.max_body_bytes / KB));
+    text("#max-attachment").value = String(Math.round(settings.max_attachment_bytes / MB));
+    text("#r2-concurrency").value = String(settings.r2_concurrency);
 
-    num("#page-size").value = String(settings.page_size_default);
-    num("#page-size-max").value = String(settings.page_size_max);
+    text("#page-size").value = String(settings.page_size_default);
+    text("#page-size-max").value = String(settings.page_size_max);
   };
 
   /**
@@ -456,7 +396,7 @@ export function createSettingsController(
    * 判空后再解析；非法值直接返回 `undefined`，让后端保留原值。
    */
   const readNumber = (sel: string, scale: number): number | undefined => {
-    const raw = num(sel).value.trim();
+    const raw = text(sel).value.trim();
     if (!raw) return undefined;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
@@ -534,18 +474,15 @@ export function createSettingsController(
         loaded = true;
         baseline = JSON.stringify(collect());
         setDirty(false);
-        buildNav();
         refreshMeta();
         content().scrollTop = 0;
-        setActiveChip(sections()[0]?.id ?? null);
         show(true);
         afterOpen?.(config);
         void loadLastPush(request);
       } catch (error) {
-        if (request === requestVersion) {
-          errBox().textContent = error instanceof Error ? error.message : "设置加载失败";
-          show(true);
-        }
+        if (request !== requestVersion) return;
+        errBox().textContent = error instanceof Error ? error.message : "设置加载失败";
+        show(true);
         throw error;
       } finally {
         if (request === requestVersion) {
@@ -567,11 +504,7 @@ export function createSettingsController(
       opened = false;
       loading = false;
       saving = false;
-      confirming = false;
-      loaded = false;
-      baseline = "";
-      loadedSettings = null;
-      setDirty(false);
+      clearForm();
       setControlsDisabled(false);
       el<HTMLButtonElement>("#settings-save").removeAttribute("aria-busy");
       onViewChange?.(false);
@@ -592,16 +525,23 @@ export function createSettingsController(
           body: patch,
         });
         if (request !== saveVersion) return;
-        fill(saved);
-        loadedSettings = saved;
-        baseline = JSON.stringify(collect());
-        setDirty(false);
-        refreshMeta();
+        if (opened) {
+          fill(saved);
+          loadedSettings = saved;
+          baseline = JSON.stringify(collect());
+          setDirty(false);
+          refreshMeta();
+        }
         view().dispatchEvent(new CustomEvent("settings-saved", { bubbles: true }));
       } catch (error) {
         if (request !== saveVersion) return;
-        errBox().textContent = error instanceof Error ? error.message : "保存失败";
-        content().scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        const message = error instanceof Error ? error.message : "保存失败";
+        if (opened) {
+          errBox().textContent = message;
+          content().scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        } else {
+          toast(message);
+        }
       } finally {
         if (request === saveVersion) {
           saving = false;

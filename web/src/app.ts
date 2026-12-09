@@ -9,14 +9,14 @@ import type { AuthConfig, EmailDetail, LoginResult, SessionResult } from "./api-
 import { ListLoader } from "./list-loader.ts";
 import { ApiError, createApi } from "./api-client.ts";
 import { MailNavigation, type MailRoute } from "./navigation.ts";
-import { renderDetail, renderDetailBody, renderDetailError, renderDetailLoading } from "./detail-view.ts";
+import { renderDetail, renderDetailError, renderDetailLoading } from "./detail-view.ts";
 import { icon, mountIcons } from "./icons.ts";
 import { el, isMobile, prefersDark } from "./dom.ts";
 import { renderList } from "./list-view.ts";
 import { createSettingsController } from "./settings-view.ts";
 import { applyLoginBackground, applySiteIdentity, setUnreadTitle } from "./site-theme.ts";
-import { applyDensity, applyTheme, densityPreference, setDensity, setThemePreference, themePreference, watchSystemTheme } from "./prefs.ts";
-import { createState, type Filter } from "./state.ts";
+import { applyTheme, setThemePreference, themePreference, watchSystemTheme } from "./prefs.ts";
+import { createState } from "./state.ts";
 import { mountTurnstile, noopWidget, type TurnstileWidget } from "./turnstile.ts";
 import { confirmDialog, dismissToast, renderDetailEmpty, toast } from "./ui.ts";
 
@@ -35,7 +35,6 @@ const listLoader = new ListLoader();
 const mailMutations = new Set<string>();
 let routeRequest = 0;
 const navigation = new MailNavigation(
-  async () => !settings.isOpen() || await settings.close(),
   applyMailRoute,
   error => toast(errorMessage(error)),
 );
@@ -46,10 +45,6 @@ function invalidateList(): void {
   state.listError = null;
 }
 function listTitle(): string { return state.filter === "trash" ? "回收站" : state.filter === "unread" ? "未读邮件" : "全部邮件"; }
-let settingsReturn: { filter: Filter; mobileShowing: boolean } = {
-  filter: "all",
-  mobileShowing: false,
-};
 
 // ===========================================================================
 // 视图切换
@@ -93,6 +88,7 @@ function closeDetail(updateHistory = true): void {
 
 async function applyMailRoute(route: MailRoute): Promise<void> {
   if (!api.getToken()) return;
+  settings.close();
   const request = ++routeRequest;
   state.filter = route.filter;
   state.search = route.search;
@@ -124,19 +120,13 @@ function setSettingsView(open: boolean): void {
   el<HTMLElement>("#settings-view").hidden = !open;
   el<HTMLElement>("#detail-pane").hidden = open;
   app.classList.toggle("settings-open", open);
-  el<HTMLElement>("#open-settings").classList.toggle("active", open);
+  app.classList.toggle("showing", open || state.selectedId !== null);
+  const button = el<HTMLElement>("#open-settings");
+  button.classList.toggle("active", open);
   if (open) {
-    settingsReturn = {
-      filter: state.filter,
-      mobileShowing: app.classList.contains("showing"),
-    };
-    app.classList.add("showing");
-    el<HTMLElement>("#open-settings").setAttribute("aria-current", "page");
+    button.setAttribute("aria-current", "page");
   } else {
-    state.filter = settingsReturn.filter;
-    el<HTMLElement>("#list-title").textContent = listTitle();
-    app.classList.toggle("showing", settingsReturn.mobileShowing);
-    el<HTMLElement>("#open-settings").removeAttribute("aria-current");
+    button.removeAttribute("aria-current");
   }
   syncMailNavigation();
 }
@@ -265,14 +255,12 @@ function focusSelectedMail(): void {
 }
 
 async function openEmail(id: string, focusList = false, updateHistory = true): Promise<void> {
-  if (settings.isOpen() && !(await settings.close())) return;
+  settings.close();
   if (updateHistory) navigation.select({ filter: state.filter, id, search: state.search });
   const request = ++detailRequest;
   if (state.selectedId !== id) el<HTMLElement>("#detail-pane").scrollTop = 0;
   state.selectedId = id;
   state.detail = null;
-  state.allowRemoteImages = false;
-  state.plainText = false;
   el<HTMLElement>("#app-view").classList.add("showing");
   renderList(state, listHandlers);
   if (focusList && !isMobile()) focusSelectedMail();
@@ -303,19 +291,8 @@ async function openEmail(id: string, focusList = false, updateHistory = true): P
 
 const detailHandlers = {
   onBack(): void { navigation.back(); },
-  onAllowImages(): void {
-    state.allowRemoteImages = true;
-    renderDetailBody(state, detailHandlers);
-  },
-  onTogglePlainText(): void {
-    state.plainText = !state.plainText;
-    renderDetailBody(state, detailHandlers);
-  },
   onRefresh(button: HTMLButtonElement): void {
     void refreshAll(button);
-  },
-  onMarkUnread(id: string): void {
-    void markUnread(id);
   },
   onRestore(id: string): void { void restoreEmail(id); },
   onDelete(id: string): void {
@@ -324,7 +301,7 @@ const detailHandlers = {
 };
 
 async function refreshAll(button: HTMLButtonElement): Promise<void> {
-  if (settings.isOpen() && !(await settings.close())) return;
+  settings.close();
   button.disabled = true;
   button.classList.add("is-spinning");
   try {
@@ -339,7 +316,7 @@ async function refreshAll(button: HTMLButtonElement): Promise<void> {
   }
 }
 
-/** 列表行里的「标为已读」；详情页只提供反向的「标为未读」。 */
+/** 列表行里的「标为已读」。 */
 async function markRead(id: string): Promise<void> {
   const item = state.items.find((it) => it.id === id);
   if (!item || item.is_read) return;
@@ -350,28 +327,6 @@ async function markRead(id: string): Promise<void> {
     item.is_read = true;
     state.unread = Math.max(0, state.unread - 1);
     renderList(state, listHandlers);
-  } catch (error) {
-    toast(errorMessage(error));
-  }
-}
-
-async function markUnread(id: string): Promise<void> {
-  try {
-    await api.request(`/api/emails/${encodeURIComponent(id)}/read`, {
-      method: "POST",
-      body: { is_read: false },
-    });
-    const item = state.items.find((it) => it.id === id);
-    if (item && item.is_read) {
-      invalidateList();
-      item.is_read = false;
-      state.unread += 1;
-      renderList(state, listHandlers);
-      toast("已标为未读");
-    }
-    if (isMobile()) {
-      closeDetail();
-    }
   } catch (error) {
     toast(errorMessage(error));
   }
@@ -440,7 +395,7 @@ async function restoreEmail(id: string, reopen = false, keepDetail = false): Pro
 
 async function markAllRead(): Promise<void> {
   if (state.filter === "trash") return;
-  if (settings.isOpen() && !(await settings.close())) return;
+  settings.close();
   if (state.unread === 0) {
     toast("没有未读邮件");
     return;
@@ -580,16 +535,25 @@ async function pollOnce(): Promise<void> {
     // 先比较再赋值：整表重绘会吞掉「按下」和「抬起」之间的一次点击，
     // 数据没变就不碰 DOM。
     const previous = state.items;
+    const unread = data.unread ?? state.unread;
     const unchanged = state.nextCursor === data.next_cursor
-      && state.unread === data.unread
+      && state.unread === unread
       && previous.length === data.items.length
       && previous.every((item, index) => {
         const next = data.items[index];
-        return next !== undefined && next.id === item.id && next.is_read === item.is_read;
+        return next !== undefined
+          && next.id === item.id
+          && next.is_read === item.is_read
+          && next.sender === item.sender
+          && next.recipient === item.recipient
+          && next.subject === item.subject
+          && next.created_at === item.created_at
+          && next.otp_code === item.otp_code
+          && next.attachment_count === item.attachment_count;
       });
     state.items = data.items;
     state.nextCursor = data.next_cursor;
-    state.unread = data.unread ?? state.unread;
+    state.unread = unread;
     state.listError = null;
     if (!unchanged) renderList(state, listHandlers);
   } catch { /* 短暂网络错误不打断阅读。 */ }
@@ -617,7 +581,7 @@ const settings = createSettingsController(
 );
 
 async function changeFilter(button: HTMLElement): Promise<void> {
-  if (settings.isOpen() && !(await settings.close())) return;
+  settings.close();
   const filter = button.dataset["filter"];
   state.filter = filter === "trash" ? "trash" : filter === "unread" ? "unread" : "all";
   el<HTMLElement>("#list-title").textContent = listTitle();
@@ -643,19 +607,13 @@ function bindEvents(): void {
     button.replaceChildren(icon(shown ? "eye" : "eye-off"));
   });
 
-  // 主题与密度只影响本机显示，循环切换后立即生效。
+  // 主题只影响本机显示，循环切换后立即生效。
   el<HTMLButtonElement>("#toggle-theme").addEventListener("click", () => {
     const order = ["system", "light", "dark"] as const;
     const next = order[(order.indexOf(themePreference()) + 1) % order.length]!;
     setThemePreference(next);
-    syncPrefLabels();
+    syncThemeLabel();
     toast(`主题：${{ system: "跟随系统", light: "浅色", dark: "深色" }[next]}`);
-  });
-  el<HTMLButtonElement>("#toggle-density").addEventListener("click", () => {
-    const next = densityPreference() === "compact" ? "comfortable" : "compact";
-    setDensity(next);
-    syncPrefLabels();
-    toast(`列表密度：${next === "compact" ? "紧凑" : "标准"}`);
   });
 
   el<HTMLFormElement>("#settings-form").addEventListener("submit", (event) => {
@@ -678,7 +636,7 @@ function bindEvents(): void {
   el<HTMLElement>("#open-settings").addEventListener("click", () => {
     setSidebarOpen(false);
     if (settings.isOpen()) {
-      void settings.close();
+      settings.close();
       return;
     }
     if (api.getToken()) {
@@ -754,7 +712,7 @@ function bindEvents(): void {
       return;
     }
     if (settings.isOpen()) {
-      void settings.close();
+      settings.close();
       return;
     }
     if (el<HTMLElement>("#sidebar").classList.contains("open")) {
@@ -778,12 +736,11 @@ function bindEvents(): void {
 
 async function boot(): Promise<void> {
   applyTheme();
-  applyDensity();
   watchSystemTheme();
   mountIcons();
   renderDetailEmpty();
   bindEvents();
-  syncPrefLabels();
+  syncThemeLabel();
 
   if (api.getToken()) {
     try {
@@ -802,16 +759,12 @@ async function boot(): Promise<void> {
   showLogin();
 }
 
-/** 把当前主题与密度写进侧栏按钮的提示与名称。 */
-function syncPrefLabels(): void {
+/** 把当前主题写进侧栏按钮的提示与名称。 */
+function syncThemeLabel(): void {
   const theme = { system: "跟随系统", light: "浅色", dark: "深色" }[themePreference()];
-  const density = densityPreference() === "compact" ? "紧凑" : "标准";
   const themeButton = el<HTMLButtonElement>("#toggle-theme");
   themeButton.title = `主题：${theme}（点击切换）`;
   themeButton.setAttribute("aria-label", `切换主题，当前：${theme}`);
-  const densityButton = el<HTMLButtonElement>("#toggle-density");
-  densityButton.title = `列表密度：${density}（点击切换）`;
-  densityButton.setAttribute("aria-label", `切换列表密度，当前：${density}`);
 }
 
 void boot();

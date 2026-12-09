@@ -1,14 +1,13 @@
 /**
  * 邮件详情渲染。
  *
- * 安全要点都在 `mail-render.ts` 里（sandbox iframe + CSP + 默认禁图），
- * 这里负责组装 DOM 与交互。
+ * 这里负责组装 DOM 与交互，正文通过带 CSP 的 sandbox iframe 渲染。
  */
 
 import type { AttachmentMeta, EmailDetail } from "./api-types.ts";
 import { create, formatSize } from "./dom.ts";
 import { icon, type IconName } from "./icons.ts";
-import { buildSrcdoc, hasRemoteImages } from "./mail-render.ts";
+import { buildSrcdoc } from "./mail-render.ts";
 import type { AppState } from "./state.ts";
 import { senderInitial, senderTone } from "./sender.ts";
 import { copyText, emptyState, toast } from "./ui.ts";
@@ -16,14 +15,8 @@ import { buildZip, safeFileName } from "./zip.ts";
 
 export interface DetailHandlers {
   onBack(): void;
-  /** 用户点了「显示图片」。 */
-  onAllowImages(): void;
-  /** 在 HTML 与纯文本之间切换。 */
-  onTogglePlainText(): void;
   /** 重新拉取列表与当前邮件；传入按钮以便做转圈与禁用。 */
   onRefresh(button: HTMLButtonElement): void;
-  /** 标为未读。 */
-  onMarkUnread(id: string): void;
   /** 删除。 */
   onDelete(id: string): void;
   onRestore(id: string): void;
@@ -62,43 +55,49 @@ export function renderDetail(state: AppState, handlers: DetailHandlers): void {
 
   const head = create("div", { className: "detail-head" });
   head.append(create("h1", { className: "detail-subject", textContent: detail.subject || "(无主题)" }));
-  if (detail.otp_code !== null) head.append(buildOtp(detail.otp_code));
+  if (detail.otp_code) {
+    const hasListCode = state.items.some(item => item.id === detail.id && item.otp_code === detail.otp_code);
+    head.append(buildOtp(detail.otp_code, !hasListCode));
+  }
 
-  const meta = create("dl", { className: "meta-line" });
-  const addMeta = (label: string, value: string): HTMLElement | undefined => {
-    if (!value) return;
-    const entry = create("dd", { textContent: value });
-    meta.append(create("dt", { textContent: label }), entry);
-    return entry;
-  };
-  addMeta("发件人", detail.sender);
-  const recipient = addMeta("收件人", detail.recipient);
-  if (recipient) {
-    recipient.classList.add("recipient-value");
-    recipient.replaceChildren(create("span", { textContent: detail.recipient }));
+  const delivery = create("div", { className: "meta-delivery" });
+  if (detail.recipient) {
+    const address = create("dl", { className: "meta-line" });
+    const recipient = create("dd", { className: "recipient-value" });
+    recipient.append(create("span", { textContent: detail.recipient, title: detail.recipient }));
     const copy = create("button", { className: "btn ghost icon-btn sm copy-address", type: "button", title: "复制收件地址", ariaLabel: "复制收件地址" });
     copy.append(icon("copy"));
     copy.addEventListener("click", () => {
       void copyText(detail.recipient, "收件地址已复制");
     });
     recipient.append(copy);
+    address.append(create("dt", { textContent: "收件人" }), recipient);
+    delivery.append(address);
   }
+  const received = new Date(detail.created_at);
+  const time = create("time", {
+    className: "meta-time",
+    title: "接收时间",
+    textContent: received.toLocaleString("zh-CN", { hour12: false }),
+  });
+  if (!Number.isNaN(received.getTime())) time.dateTime = received.toISOString();
+  delivery.append(time);
+
   const metaWrap = create("div", { className: "detail-meta" });
   const info = create("div", { className: "detail-info" });
   metaWrap.append(
     create("span", { className: `mail-avatar detail-avatar tone-${senderTone(detail.sender)}`, textContent: senderInitial(detail.sender), ariaHidden: "true" }),
     info,
   );
-  const timeRow = create("div", { className: "meta-time" });
-  timeRow.append(
-    create("span", {
-      textContent: new Date(detail.created_at).toLocaleString("zh-CN", { hour12: false }),
-    }),
-  );
-  // 推送状态紧跟在时间后面：有验证码的邮件才由后端写入，其余为 null 不显示。
+  const senderRow = create("div", { className: "meta-sender" });
+  if (detail.sender) {
+    const sender = create("dl", { className: "meta-line" });
+    sender.append(create("dt", { textContent: "发件人" }), create("dd", { textContent: detail.sender }));
+    senderRow.append(sender);
+  }
   if (detail.push_status) {
     const ok = detail.push_status === "ok";
-    timeRow.append(
+    senderRow.append(
       create("span", {
         className: `push-badge ${ok ? "ok" : "failed"}`,
         textContent: ok ? "已推送" : detail.push_status === "pending" ? "等待推送重试" : "推送失败",
@@ -106,27 +105,31 @@ export function renderDetail(state: AppState, handlers: DetailHandlers): void {
       }),
     );
   }
-  info.append(meta, timeRow);
+  if (senderRow.childElementCount > 0) info.append(senderRow);
+  info.append(delivery);
   head.append(metaWrap);
   if (detail.storage_status !== "complete") {
     const notice = create("div", { className: "notice", id: "storage-notice", role: "status" });
     let message = "彻底删除尚未完成，期间无法恢复；请再次点击「彻底删除」继续清理。";
     if (detail.storage_status === "pending") {
       message = "部分附件暂未保存，系统正在重试。";
-      if (detail.original_url) message += "可先通过「导出原文」查看完整内容。";
       if (detail.deleted_at !== null) message += "等待附件恢复完成后，才能彻底删除。";
     }
     notice.append(icon("alert"), create("span", { textContent: message }));
     head.append(notice);
   }
 
-  pane.replaceChildren(buildActions(detail, handlers), head);
-  renderDetailBody(state, handlers);
+  const body = create("div", { className: "body-wrap" });
+  body.append(buildBody(detail), ...buildAttachments(detail));
+  pane.replaceChildren(buildActions(detail, handlers), head, body);
 }
 
-function buildOtp(code: string): HTMLElement {
+function buildOtp(code: string, showCopy: boolean): HTMLElement {
   const bar = create("div", { className: "otp-bar", ariaLabel: "邮件验证码" });
   const value = create("span", { className: "otp-code", textContent: code });
+  bar.append(create("span", { className: "otp-label", textContent: "验证码" }), value);
+  if (!showCopy) return bar;
+
   const copy = create("button", { className: "btn sm", type: "button", ariaLabel: "复制验证码" });
   const label = create("span", { textContent: "复制" });
   copy.append(icon("copy"), label);
@@ -139,7 +142,7 @@ function buildOtp(code: string): HTMLElement {
       feedback = setTimeout(() => copy.replaceChildren(icon("copy"), label), 1600);
     });
   });
-  bar.append(create("span", { className: "otp-label", textContent: "验证码" }), value, copy);
+  bar.append(copy);
   return bar;
 }
 
@@ -159,11 +162,10 @@ function buildActions(detail: EmailDetail, handlers: DetailHandlers): HTMLElemen
   refresh.addEventListener("click", () => handlers.onRefresh(refresh));
   actions.append(refresh);
 
-  const deleteLabel = detail.deleted_at !== null ? "彻底删除" : "删除";
-  const deleteBtn = create("button", { className: `btn sm ghost danger${detail.deleted_at === null ? " compact-action" : ""}`, type: "button", ariaLabel: deleteLabel, title: deleteLabel });
-  deleteBtn.append(icon("trash"), create("span", { className: "action-label", textContent: deleteLabel }));
-  deleteBtn.addEventListener("click", () => handlers.onDelete(detail.id));
   if (detail.deleted_at !== null) {
+    const deleteBtn = create("button", { className: "btn sm ghost danger", type: "button", textContent: "彻底删除" });
+    deleteBtn.prepend(icon("trash"));
+    deleteBtn.addEventListener("click", () => handlers.onDelete(detail.id));
     const restore = create("button", { className: "btn sm ghost", type: "button", textContent: "恢复" });
     restore.prepend(icon("restore"));
     restore.disabled = detail.storage_status === "purging";
@@ -171,66 +173,18 @@ function buildActions(detail: EmailDetail, handlers: DetailHandlers): HTMLElemen
     deleteBtn.disabled = detail.storage_status === "pending";
     if (deleteBtn.disabled) deleteBtn.setAttribute("aria-describedby", "storage-notice");
     restore.addEventListener("click", () => handlers.onRestore(detail.id));
-    actions.append(restore);
-  } else {
-    const unreadBtn = create("button", { className: "btn sm ghost compact-action", type: "button", ariaLabel: "标为未读", title: "标为未读" });
-    unreadBtn.append(icon("mail"), create("span", { className: "action-label", textContent: "标为未读" }));
-    unreadBtn.addEventListener("click", () => handlers.onMarkUnread(detail.id));
-    actions.append(unreadBtn);
+    actions.append(restore, create("span", { className: "action-divider", ariaHidden: "true" }), deleteBtn);
   }
-  if (detail.original_url) {
-    const download = create("a", { className: "btn sm ghost compact-action", ariaLabel: "导出原文", title: "导出原文", href: detail.original_url });
-    download.append(icon("download"), create("span", { className: "action-label", textContent: "导出原文" }));
-    download.setAttribute("download", `${detail.id}.eml`);
-    actions.append(download);
-  }
-  actions.append(create("span", { className: "action-divider", ariaHidden: "true" }), deleteBtn);
   return toolbar;
 }
 
-/** 渲染正文与附件（可重复调用，用于放开图片或切换正文后重绘）。 */
-export function renderDetailBody(state: AppState, handlers: DetailHandlers): void {
-  const detail = state.detail;
-  const pane = document.querySelector<HTMLElement>("#detail-pane");
-  if (!detail || !pane) return;
-
-  // 只替换正文，保留头部，避免放开图片时头部闪烁。
-  pane.querySelectorAll(".body-wrap").forEach((node) => node.remove());
-
-  const wrap = create("div", { className: "body-wrap" });
-  wrap.append(buildBody(state, handlers));
-  wrap.append(...buildAttachments(detail));
-  pane.append(wrap);
-}
-
 /** 正文区域。 */
-function buildBody(state: AppState, handlers: DetailHandlers): HTMLElement {
-  const detail = state.detail;
+function buildBody(detail: EmailDetail): HTMLElement {
   const box = create("div", { className: "body-scroll" });
-  if (!detail) return box;
 
-  // 两种正文都有时给一个切换：HTML 排版在暗色下可能看不清，纯文本更稳。
-  const both = detail.html_body !== "" && detail.text_body !== "";
-  if (both) {
-    const switcher = create("div", { className: "view-switch", role: "group", ariaLabel: "正文显示方式" });
-    for (const [label, plain] of [["HTML", false], ["纯文本", true]] as const) {
-      const button = create("button", { type: "button", textContent: label });
-      button.setAttribute("aria-pressed", String(state.plainText === plain));
-      button.addEventListener("click", () => {
-        if (state.plainText !== plain) handlers.onTogglePlainText();
-      });
-      switcher.append(button);
-    }
-    box.append(switcher);
-  }
-
-  // 默认就是 HTML；没有 HTML 的邮件（纯文本信、解析失败）才退回纯文本。
-  if (detail.html_body && !state.plainText) {
-    if (!state.allowRemoteImages && hasRemoteImages(detail.html_body)) {
-      box.append(buildImageBar(handlers));
-    }
+  if (detail.html_body) {
     const frame = create("div", { className: "mail-frame" });
-    frame.append(buildIframe(detail.html_body, state.allowRemoteImages));
+    frame.append(buildIframe(detail.html_body));
     box.append(frame);
     return box;
   }
@@ -244,27 +198,11 @@ function buildBody(state: AppState, handlers: DetailHandlers): HTMLElement {
   return box;
 }
 
-/** 「已阻止远程图片」提示条。 */
-function buildImageBar(handlers: DetailHandlers): HTMLElement {
-  const bar = create("div", { className: "imgbar" });
-  const text = create("span", { textContent: "已阻止远程图片，避免泄露你的 IP" });
-  text.prepend(icon("shield"));
-  bar.append(text);
-  const button = create("button", {
-    className: "btn sm",
-    type: "button",
-    textContent: "显示图片",
-  });
-  button.addEventListener("click", () => handlers.onAllowImages());
-  bar.append(button);
-  return bar;
-}
-
 /** iframe 最大高度；超过这个高度就放开内部滚动，避免生成几万像素高的元素。 */
 const MAX_IFRAME_HEIGHT = 12000;
 
 /** 沙箱 iframe。 */
-function buildIframe(html: string, allowRemoteImages: boolean): HTMLIFrameElement {
+function buildIframe(html: string): HTMLIFrameElement {
   const iframe = create("iframe", { className: "mail-html", title: "邮件正文" });
   // sandbox 取值说明（每一项都是必需的）：
   // - allow-same-origin：只用于读 documentElement.scrollHeight 做自适应高度。
@@ -279,7 +217,7 @@ function buildIframe(html: string, allowRemoteImages: boolean): HTMLIFrameElemen
     "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
   );
   iframe.setAttribute("referrerpolicy", "no-referrer");
-  iframe.srcdoc = buildSrcdoc(html, allowRemoteImages);
+  iframe.srcdoc = buildSrcdoc(html);
 
   iframe.addEventListener("load", () => {
     fitIframe(iframe);
@@ -450,9 +388,7 @@ function buildAttachments(detail: EmailDetail): HTMLElement[] {
         node.append(main);
       }
     } else {
-      const explanation = detail.original_url && detail.storage_status !== "purging"
-        ? "暂时无法单独下载，可通过「导出原文」查看附件。"
-        : "暂无可下载文件。";
+      const explanation = "暂无可下载文件。";
       info.append(
         create("span", { className: "attachment-status", textContent: "未保存", title: explanation }),
         create("span", { className: "attachment-help", textContent: explanation }),
