@@ -210,7 +210,17 @@ fn spawn_alert(
             console_error!("[mailflare] 告警失败：无法访问 D1");
             return;
         };
-        notify::alert_inbound_failure(&db, failure, &detail, &from, &to, raw_size).await;
+        let bark_service = notify::bark_service(&env);
+        notify::alert_inbound_failure(
+            &db,
+            bark_service.as_ref(),
+            failure,
+            &detail,
+            &from,
+            &to,
+            raw_size,
+        )
+        .await;
     });
 }
 

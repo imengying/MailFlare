@@ -971,16 +971,47 @@ mod settings_normalize {
 
     #[test]
     fn existing_bark_settings_survive_roundtrip_without_exposing_key() {
-        let s: Settings = serde_json::from_str(r#"{"bark_enabled":true,"bark_server":"https://example.com/bark","bark_device_key":"private-device-key"}"#).unwrap();
+        let s: Settings = serde_json::from_str(r#"{"bark_enabled":true,"bark_mode":"http","bark_server":"https://example.com/bark","bark_device_key":"private-device-key"}"#).unwrap();
         let stored = serde_json::to_string(&s).unwrap();
         let restored: Settings = serde_json::from_str(&stored).unwrap();
         assert!(restored.bark_enabled);
+        assert_eq!(restored.bark_mode, crate::config::BarkMode::Http);
         assert_eq!(restored.bark_server, "https://example.com/bark");
         assert_eq!(restored.bark_device_key, "private-device-key");
-        let view = serde_json::to_value(restored.redacted()).unwrap();
+        let view = serde_json::to_value(restored.redacted(true)).unwrap();
+        assert_eq!(view["bark_mode"], "http");
+        assert_eq!(view["bark_binding_available"], true);
         assert_eq!(view["bark_device_key_set"], true);
         assert!(view.get("bark_device_key").is_none());
         assert!(!view.to_string().contains("private-device-key"));
+    }
+
+    #[test]
+    fn bark_device_keys_splits_commas_and_deduplicates() {
+        let s = Settings {
+            bark_device_key: " phone-key , watch-key，phone-key , , tablet-key ".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.bark_device_keys(),
+            vec!["phone-key", "watch-key", "tablet-key"]
+        );
+        let empty = Settings {
+            bark_device_key: " , ， ".into(),
+            ..Default::default()
+        };
+        assert!(empty.bark_device_keys().is_empty());
+        assert!(!empty.redacted(false).bark_device_key_set);
+    }
+
+    #[test]
+    fn bark_mode_roundtrips_binding_mode() {
+        let s: Settings =
+            serde_json::from_str(r#"{"bark_enabled":true,"bark_mode":"binding"}"#).unwrap();
+        assert_eq!(s.bark_mode, crate::config::BarkMode::Binding);
+        let view = serde_json::to_value(s.redacted(false)).unwrap();
+        assert_eq!(view["bark_mode"], "binding");
+        assert_eq!(view["bark_binding_available"], false);
     }
 
     #[test]
@@ -1038,7 +1069,7 @@ mod settings_normalize {
             r2_access_key_id: "AKID".into(),
             ..Default::default()
         };
-        let view = s.redacted();
+        let view = s.redacted(false);
 
         assert!(view.turnstile_secret_set);
         assert!(view.telegram_bot_token_set);
@@ -1057,6 +1088,7 @@ mod settings_normalize {
         assert_eq!(s.page_size_default, 20);
         assert_eq!(s.page_size_max, 100);
         assert!(!s.bark_enabled);
+        assert_eq!(s.bark_mode, crate::config::BarkMode::Binding);
         assert!(s.bark_device_key.is_empty());
         assert_eq!(s.bark_server, "https://api.day.app");
     }

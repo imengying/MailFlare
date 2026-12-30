@@ -45,7 +45,7 @@ export interface EmailSummary {
   readonly subject: string;
   /** SQL 侧已截取+去标签的正文预览。 */
   readonly preview: string;
-  /** 入库时提取的验证码；没有或为升级前的邮件时为 null。 */
+  /** 入库时提取的验证码；没有验证码时为 null。 */
   readonly otp_code: string | null;
   readonly is_read: boolean;
   /** 毫秒 Unix 时间戳。 */
@@ -121,6 +121,9 @@ export interface AuthConfig {
   readonly site_background: string;
 }
 
+/** Bark 推送模式：公网 HTTP 地址，或 Cloudflare Workers Service Binding。 */
+export type BarkMode = "http" | "binding";
+
 /**
  * 后台设置（脱敏视图），对应 Rust 的 `SettingsView`。
  *
@@ -137,6 +140,9 @@ export interface SettingsView {
   readonly telegram_bot_token_set: boolean;
   readonly telegram_chat_id: string;
   readonly bark_enabled: boolean;
+  readonly bark_mode: BarkMode;
+  /** 当前 Worker 运行时是否已挂载名为 `BARK` 的 Service Binding。 */
+  readonly bark_binding_available: boolean;
   readonly bark_server: string;
   readonly bark_device_key_set: boolean;
   // ---- R2（S3 API）----
@@ -173,6 +179,7 @@ export interface SettingsPatch {
   telegram_bot_token?: string;
   telegram_chat_id?: string;
   bark_enabled?: boolean;
+  bark_mode?: BarkMode;
   bark_server?: string;
   bark_device_key?: string;
   r2_account_id?: string;

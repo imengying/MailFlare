@@ -2,7 +2,7 @@
  * 设置工作区：在主区域中切换邮件视图与设置表单。
  */
 
-import type { SettingsPatch, SettingsView } from "./api-types.ts";
+import type { BarkMode, SettingsPatch, SettingsView } from "./api-types.ts";
 import type { ApiClient } from "./api-client.ts";
 import { el, isMobile, prefersReducedMotion } from "./dom.ts";
 import { icon, type IconName } from "./icons.ts";
@@ -116,6 +116,22 @@ export function createSettingsController(
   const secretSet = (selector: string, flag: boolean): boolean =>
     flag || text(selector).value.trim() !== "";
 
+  const barkMode = (): BarkMode =>
+    check("#bark-mode-binding").checked ? "binding" : "http";
+
+  const updateBarkModeUi = (): void => {
+    const binding = barkMode() === "binding";
+    el<HTMLElement>("#bark-server-field").hidden = binding;
+    const note = el<HTMLElement>("#bark-binding-note");
+    note.hidden = !binding;
+    if (!binding) return;
+    const available = loadedSettings?.bark_binding_available ?? false;
+    note.className = `binding-note ${available ? "ok" : "warn"}`;
+    note.textContent = available
+      ? "已绑定 BARK → bark-worker，推送通过 Cloudflare 内部直连，不经过公网。"
+      : "未检测到 BARK 服务绑定。请确认 wrangler.toml 已配置 [[services]] 且同账号已部署 bark-worker。";
+  };
+
   const updateBadges = (): void => {
     const saved = loadedSettings;
     if (!saved) {
@@ -133,13 +149,19 @@ export function createSettingsController(
       ? { text: "人机验证已启用", tone: "ok" }
       : secret || siteKey ? { text: "配置不完整", tone: "warn" } : { text: "未启用", tone: "off" });
 
-    // 后端：启用 Telegram 需 Token + Chat ID；启用 Bark 需 Device Key。
+    // 后端：启用 Telegram 需 Token + Chat ID；启用 Bark 需 Device Key，绑定模式还需已挂载 BARK。
     const telegram = check("#tg-enabled").checked
       && secretSet("#tg-token", saved.telegram_bot_token_set)
       && text("#tg-chat").value.trim() !== "";
-    const bark = check("#bark-enabled").checked && secretSet("#bark-key", saved.bark_device_key_set);
+    const bark = check("#bark-enabled").checked
+      && secretSet("#bark-key", saved.bark_device_key_set)
+      && (barkMode() === "http" || saved.bark_binding_available);
+    const incomplete = (check("#tg-enabled").checked && !telegram)
+      || (check("#bark-enabled").checked && !bark);
     const channels = Number(telegram) + Number(bark);
-    setBadge("notify", channels > 0 ? { text: `${channels} 个渠道已启用`, tone: "ok" } : { text: "未启用", tone: "off" });
+    setBadge("notify", incomplete
+      ? { text: "配置不完整", tone: "warn" }
+      : channels > 0 ? { text: `${channels} 个渠道已启用`, tone: "ok" } : { text: "未启用", tone: "off" });
 
     // 后端：R2 四项要么全空，要么全填。
     const filled = [
@@ -202,6 +224,7 @@ export function createSettingsController(
   };
 
   const refreshMeta = (): void => {
+    updateBarkModeUi();
     updateBadges();
     updatePreview("#site-logo", "#site-logo-preview", "mail");
     updatePreview("#site-background", "#site-background-preview", "image");
@@ -355,11 +378,13 @@ export function createSettingsController(
     );
 
     check("#bark-enabled").checked = settings.bark_enabled;
+    check("#bark-mode-binding").checked = settings.bark_mode === "binding";
+    check("#bark-mode-http").checked = settings.bark_mode !== "binding";
     text("#bark-server").value = settings.bark_server;
     fillSecret(
       "#bark-key",
       settings.bark_device_key_set,
-      "设备 Key",
+      "单个或多个设备 Key，用逗号分隔",
     );
 
     // R2：账号 ID 与桶名是明文，回填；两个密钥只更新 placeholder。
@@ -405,6 +430,7 @@ export function createSettingsController(
 
   /** 收集表单；密钥与无效数值留空时保持不变。 */
   const collect = (): SettingsPatch => {
+    const mode = barkMode();
     const patch: SettingsPatch = {
       site_name: text("#site-name").value.trim(),
       site_logo: text("#site-logo").value.trim(),
@@ -413,12 +439,15 @@ export function createSettingsController(
       telegram_enabled: check("#tg-enabled").checked,
       telegram_chat_id: text("#tg-chat").value.trim(),
       bark_enabled: check("#bark-enabled").checked,
-      bark_server: text("#bark-server").value.trim(),
+      bark_mode: mode,
       r2_account_id: text("#r2-account").value.trim(),
       r2_bucket: text("#r2-bucket").value.trim(),
       blocked_senders: parseList(area("#blocked-senders").value),
       allowed_recipients: parseList(area("#allowed-recipients").value),
     };
+    if (mode === "http") {
+      patch.bark_server = text("#bark-server").value.trim();
+    }
 
     // 密钥：只在用户真的输入了内容时才提交（留空 = 不修改）。
     const tsSecret = text("#ts-secret").value.trim();

@@ -7,8 +7,9 @@ const inputs = [
   "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml",
   "package.json", "bun.lock", "bunfig.toml", "tsconfig.json", "wrangler.toml",
 ];
-const outputs = [
-  "build/worker/shim.mjs", "build/index.js", "build/index_bg.wasm",
+const outputs = () => [
+  "build/index.js", "build/index_bg.js", "build/index_bg.wasm",
+  ...new Bun.Glob("build/snippets/**/*").scanSync(),
   "public/index.html", "public/manifest.webmanifest", "public/favicon.svg",
   "public/icon-192.png", "public/icon-512.png", "public/apple-touch-icon.png",
 ];
@@ -31,7 +32,7 @@ if (mode === "inputs") {
 } else if (mode === "record") {
   // 构建期间发生的源码修改需要触发下一次构建。
   if (input === process.argv[3]) {
-    const output = await fingerprint(outputs);
+    const output = await fingerprint(outputs());
     await mkdir(".cache", { recursive: true });
     const temporary = `${stamp}.${process.pid}`;
     await writeFile(temporary, `${input}\n${output}\n`);
@@ -40,7 +41,7 @@ if (mode === "inputs") {
 } else if (mode === "check") {
   try {
     const recorded = await readFile(stamp, "utf8");
-    const output = await fingerprint(outputs);
+    const output = await fingerprint(outputs());
     if (recorded !== `${input}\n${output}\n`) process.exitCode = 1;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

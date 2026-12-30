@@ -7,7 +7,7 @@
 //! 解码由 mail-parser 内部完成（已开启 `full_encoding`），因此 GBK / GB2312 /
 //! GB18030 / Big5 等中文编码的标题与正文都能正确还原。
 
-use mail_parser::{MessageParser, MimeHeaders, PartType};
+use mail_parser::{AddressList, MessageParser};
 
 use crate::db::AttachmentMeta;
 
@@ -36,14 +36,14 @@ pub struct RawAttachment {
 }
 
 /// 把地址结构转成 `"显示名 <addr@example.com>"` 形式。
-fn format_address(addr: &mail_parser::Address<'_>) -> String {
+fn format_address(addrs: AddressList<'_>) -> String {
     let mut parts: Vec<String> = Vec::new();
-    for a in addr.iter() {
-        let email = a.address().unwrap_or("").trim();
+    for mailbox in addrs.mailboxes() {
+        let email = mailbox.address().unwrap_or("").trim();
         if email.is_empty() {
             continue;
         }
-        match a.name() {
+        match mailbox.name() {
             // 名字里自带尖括号或纯 ASCII 时也保持一致格式即可。
             Some(name) if !name.trim().is_empty() => {
                 parts.push(format!("{} <{}>", name.trim(), email))
@@ -107,11 +107,22 @@ pub fn parse(raw: &[u8], max_body_bytes: usize) -> Option<ParsedEmail> {
 
     // HTML 转文本保留块级边界，避免验证码与下一段有效期的数字粘连。
     let text_body = message
-        .text_part(0)
-        .and_then(|part| match &part.body {
-            PartType::Text(text) => Some(text.to_string()),
-            PartType::Html(html) => Some(crate::db::html_to_text(html)),
-            _ => None,
+        .text_body()
+        .next()
+        .and_then(|part| {
+            let text = part.text()?;
+            if part.is_content_type("text", "html") {
+                Some(crate::db::html_to_text(&text))
+            } else {
+                Some(text.into_owned())
+            }
+        })
+        .or_else(|| {
+            message
+                .html_body()
+                .next()
+                .and_then(|part| part.text())
+                .map(|html| crate::db::html_to_text(&html))
         })
         .map(|text| crate::util::truncate_utf8(text, max_body_bytes))
         .unwrap_or_default();
@@ -128,8 +139,8 @@ pub fn parse(raw: &[u8], max_body_bytes: usize) -> Option<ParsedEmail> {
             let content_type = part
                 .content_type()
                 .map(|ct| {
-                    let subtype = ct.c_subtype.as_deref().unwrap_or("octet-stream");
-                    format!("{}/{}", ct.c_type, subtype)
+                    let subtype = ct.subtype().unwrap_or("octet-stream");
+                    format!("{}/{}", ct.ctype(), subtype)
                 })
                 .unwrap_or_else(|| "application/octet-stream".to_string());
 
@@ -142,7 +153,7 @@ pub fn parse(raw: &[u8], max_body_bytes: usize) -> Option<ParsedEmail> {
             // inline 判定：Content-Disposition: inline，或带 Content-ID 的图片。
             let disposition_inline = part
                 .content_disposition()
-                .is_some_and(|cd| cd.c_type.eq_ignore_ascii_case("inline"));
+                .is_some_and(|cd| cd.is_inline());
             let cid = part
                 .content_id()
                 .map(normalize_cid)
@@ -153,8 +164,8 @@ pub fn parse(raw: &[u8], max_body_bytes: usize) -> Option<ParsedEmail> {
             RawAttachment {
                 filename,
                 content_type,
-                // `contents()` 返回 `&[u8]`，解码已在 mail-parser 内部完成。
-                bytes: part.contents().to_vec(),
+                // `decoded()` 按需解码并尽量零拷贝；拥有所有权后可安全跨 await。
+                bytes: part.decoded().into_owned(),
                 inline,
                 cid,
             }

@@ -13,7 +13,7 @@ function makeMail(id: string, patch: Partial<Mail> = {}): Mail {
 async function harness(browser: Browser, html: string, hash = "") {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
   const emails = [makeMail("first"), makeMail("second"), makeMail("pending", { storage_status: "pending", original_url: "/api/originals/pending", attachments: [{ index: 0, filename: "资料.pdf", content_type: "application/pdf", size: 1234, key: "", inline: false, stored: false }] }), makeMail("purging", { storage_status: "purging", deleted_at: Date.now() })];
-  const settings: { -readonly [K in keyof SettingsView]: SettingsView[K] } = { site_name: "MailFlare", site_logo: "", site_background: "", turnstile_site_key: "", turnstile_secret_set: false, telegram_enabled: false, telegram_bot_token_set: false, telegram_chat_id: "", bark_enabled: false, bark_server: "https://api.day.app", bark_device_key_set: false, r2_account_id: "", r2_access_key_id_set: false, r2_secret_access_key_set: false, r2_bucket: "", blocked_senders: [], allowed_recipients: [], max_body_bytes: 262144, max_message_bytes: 20971520, max_attachment_bytes: 10485760, r2_concurrency: 4, page_size_default: 20, page_size_max: 100 };
+  const settings: { -readonly [K in keyof SettingsView]: SettingsView[K] } = { site_name: "MailFlare", site_logo: "", site_background: "", turnstile_site_key: "", turnstile_secret_set: false, telegram_enabled: false, telegram_bot_token_set: false, telegram_chat_id: "", bark_enabled: false, bark_mode: "binding", bark_binding_available: true, bark_server: "https://api.day.app", bark_device_key_set: false, r2_account_id: "", r2_access_key_id_set: false, r2_secret_access_key_set: false, r2_bucket: "", blocked_senders: [], allowed_recipients: [], max_body_bytes: 262144, max_message_bytes: 20971520, max_attachment_bytes: 10485760, r2_concurrency: 4, page_size_default: 20, page_size_max: 100 };
   const errors: string[] = [];
   const mutations: string[] = [];
   const failures = new Set<string>();
@@ -105,6 +105,17 @@ export async function checkInteractions(browser: Browser, html: string): Promise
     await page.locator("#bark-enabled").check();
     assert(await page.locator("#settings-save").isEnabled());
     await page.locator("#bark-enabled").uncheck();
+    assert(await page.locator("#settings-save").isDisabled());
+    assert(await page.locator("#bark-server-field").isHidden());
+    assert(await page.locator("#bark-binding-note").isVisible());
+    assert((await page.locator("#bark-binding-note").textContent())?.includes("bark-worker"));
+    await page.locator("#bark-mode-http").check();
+    assert(await page.locator("#bark-server-field").isVisible());
+    assert(await page.locator("#bark-binding-note").isHidden());
+    assert(await page.locator("#settings-save").isEnabled());
+    await page.locator("#bark-mode-binding").check();
+    assert(await page.locator("#bark-server-field").isHidden());
+    assert(await page.locator("#bark-binding-note").isVisible());
     assert(await page.locator("#settings-save").isDisabled());
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });

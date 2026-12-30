@@ -125,6 +125,7 @@ struct NotificationJob {
 pub async fn run_notifications(env: &Env) -> AppResult<()> {
     let db = env.d1("DB")?;
     let settings = config::load_settings(&db).await?;
+    let bark_service = notify::bark_service(env);
     let now = util::now_secs();
     // 领取时不排除过期任务，确保它们最终变成 failed 而非永久 pending。
     let jobs: Vec<NotificationJob> = db.prepare("UPDATE notification_jobs SET lease_until = ?1 + 300, attempts = attempts + 1 WHERE rowid IN (SELECT rowid FROM notification_jobs WHERE status = 'pending' AND available_at <= ?1 AND lease_until <= ?1 ORDER BY available_at LIMIT 10) RETURNING email_id, channel, attempts, expires_at")
@@ -154,6 +155,7 @@ pub async fn run_notifications(env: &Env) -> AppResult<()> {
                     &notify::PushContext {
                         settings: &settings,
                         email: &push,
+                        bark_service: bark_service.as_ref(),
                     },
                     &job.channel,
                 )

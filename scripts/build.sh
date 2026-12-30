@@ -33,7 +33,7 @@ if ! command -v bun >/dev/null 2>&1; then
   export PATH="$HOME/.bun/bin:$PATH"
 fi
 if bun run scripts/build-cache.ts check; then
-  log "已是最新构建，跳过：build/worker/shim.mjs"
+  log "已是最新构建，跳过：build/index.js"
   exit 0
 fi
 BUILD_INPUTS="$(bun run scripts/build-cache.ts inputs)"
@@ -78,11 +78,13 @@ fi
 # -----------------------------------------------------------------------------
 # 4. 确保 worker-build 存在
 # -----------------------------------------------------------------------------
-if ! command -v worker-build >/dev/null 2>&1; then
-  log "安装 worker-build 0.8.7（首次约 3-5 分钟，之后走缓存）"
+worker_build_version="0.10.0"
+if ! command -v worker-build >/dev/null 2>&1 \
+  || [ "$(worker-build --version)" != "$worker_build_version" ]; then
+  log "安装 worker-build $worker_build_version（首次约 3-5 分钟，之后走缓存）"
   # 在临时目录里安装：本仓库的 rust-toolchain.toml 会让 rustup 报
   # "default toolchain implicitly overridden"，换目录可彻底避开。
-  ( cd "$(mktemp -d)" && cargo +stable install worker-build --version 0.8.7 --locked )
+  ( cd "$(mktemp -d)" && cargo +stable install worker-build --version "$worker_build_version" --locked --force )
 fi
 
 # -----------------------------------------------------------------------------
@@ -101,4 +103,4 @@ log "编译 Worker（release）"
 worker-build --release
 bun run scripts/build-cache.ts record "$BUILD_INPUTS"
 
-log "完成：build/worker/shim.mjs"
+log "完成：build/index.js"

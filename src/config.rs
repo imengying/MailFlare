@@ -47,6 +47,15 @@ impl Config {
 // 后台设置（D1）
 // ===========================================================================
 
+/// Bark 推送传输模式：默认通过 Cloudflare Workers Service Binding 直连，也可切换为公网 HTTP 地址。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarkMode {
+    #[default]
+    Binding,
+    Http,
+}
+
 /// 全部可配置项，整体以一条 JSON 存在 `configs.value` 里。
 ///
 /// 结构体级 `#[serde(default)]` 让缺字段时自动取 [`Default`] 里的值——
@@ -75,6 +84,7 @@ pub struct Settings {
 
     // ---- Bark -----------------------------------------------------------
     pub bark_enabled: bool,
+    pub bark_mode: BarkMode,
     pub bark_server: String,
     pub bark_device_key: String,
 
@@ -116,6 +126,7 @@ impl Default for Settings {
             telegram_bot_token: String::new(),
             telegram_chat_id: String::new(),
             bark_enabled: false,
+            bark_mode: BarkMode::Binding,
             bark_server: "https://api.day.app".to_string(),
             bark_device_key: String::new(),
             r2_account_id: String::new(),
@@ -146,6 +157,22 @@ impl Settings {
                 && url.query().is_none()
                 && url.fragment().is_none()
         })
+    }
+
+    /// 解析 Bark Device Key 列表（支持英文/中文逗号分隔多个设备并保序去重）。
+    pub fn bark_device_keys(&self) -> Vec<&str> {
+        let mut keys = Vec::new();
+        for key in self
+            .bark_device_key
+            .split([',', '，'])
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
     }
 
     /// 归一化并夹紧取值范围，写库前调用。
@@ -204,8 +231,8 @@ impl Settings {
             && !self.r2_bucket.is_empty()
     }
 
-    /// 密钥只回传「是否已设置」+ 尾部提示。
-    pub fn redacted(&self) -> SettingsView<'_> {
+    /// 密钥只回传「是否已设置」+ 运行时绑定状态。
+    pub fn redacted(&self, bark_binding_available: bool) -> SettingsView<'_> {
         SettingsView {
             site_name: &self.site_name,
             site_logo: &self.site_logo,
@@ -216,8 +243,10 @@ impl Settings {
             telegram_bot_token_set: !self.telegram_bot_token.is_empty(),
             telegram_chat_id: &self.telegram_chat_id,
             bark_enabled: self.bark_enabled,
+            bark_mode: self.bark_mode,
+            bark_binding_available,
             bark_server: &self.bark_server,
-            bark_device_key_set: !self.bark_device_key.is_empty(),
+            bark_device_key_set: !self.bark_device_keys().is_empty(),
             r2_account_id: &self.r2_account_id,
             r2_access_key_id_set: !self.r2_access_key_id.is_empty(),
             r2_secret_access_key_set: !self.r2_secret_access_key.is_empty(),
@@ -245,6 +274,8 @@ pub struct SettingsView<'a> {
     pub telegram_bot_token_set: bool,
     pub telegram_chat_id: &'a str,
     pub bark_enabled: bool,
+    pub bark_mode: BarkMode,
+    pub bark_binding_available: bool,
     pub bark_server: &'a str,
     pub bark_device_key_set: bool,
     pub r2_account_id: &'a str,

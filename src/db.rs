@@ -28,12 +28,7 @@ pub struct AttachmentMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cid: Option<String>,
     /// 是否已成功写入 R2。
-    #[serde(default = "default_true")]
     pub stored: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// 列表页只需要的摘要字段。
@@ -46,7 +41,7 @@ pub struct EmailSummary {
     pub subject: String,
     /// 由正文截取的前若干字符，列表里做预览。
     pub preview: String,
-    /// 入库时提取；升级前的邮件为 None，列表不扫描完整正文。
+    /// 入库时提取的验证码。
     pub otp_code: Option<String>,
     pub is_read: bool,
     pub created_at: i64,
@@ -71,6 +66,7 @@ pub struct EmailDetail {
     pub raw_key: Option<String>,
     pub storage_status: String,
     pub deleted_at: Option<i64>,
+    pub otp_code: Option<String>,
 }
 
 /// 入库用的完整记录（写入侧用）。
@@ -169,6 +165,7 @@ struct DetailRow {
     raw_key: Option<String>,
     storage_status: String,
     deleted_at: Option<i64>,
+    otp_code: Option<String>,
 }
 
 /// 解析 attachments JSON；损坏时返回空数组而不是报错，保证邮件本身还能看。
@@ -546,7 +543,7 @@ pub async fn get_email(db: &D1Database, id: &str) -> AppResult<Option<EmailDetai
     let stmt = db
         .prepare(
             "SELECT id, message_id, sender, recipient, subject, text_body, html_body, \
-             attachments, is_read, created_at, push_status, raw_key, storage_status, deleted_at FROM emails WHERE id = ?1",
+             attachments, is_read, created_at, push_status, raw_key, storage_status, deleted_at, otp_code FROM emails WHERE id = ?1",
         )
         .bind_refs(&[D1Type::Text(id)])?;
 
@@ -566,6 +563,7 @@ pub async fn get_email(db: &D1Database, id: &str) -> AppResult<Option<EmailDetai
         raw_key: r.raw_key,
         storage_status: r.storage_status,
         deleted_at: r.deleted_at,
+        otp_code: r.otp_code,
     }))
 }
 

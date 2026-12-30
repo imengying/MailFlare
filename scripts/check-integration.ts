@@ -4,23 +4,68 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac } from 'node:crypto';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import type { EmailDetail, EmailList, OkEnvelope } from '../web/src/api-types.ts';
+import type { EmailDetail, EmailList, OkEnvelope, SettingsView } from '../web/src/api-types.ts';
 
 const root = process.cwd();
 const secret = 'local-integration-secret-only';
-type PushPayload = { title?: string; text?: string };
+type PushPayload = {
+  device_key?: string;
+  device_keys?: string[];
+  title?: string;
+  body?: string;
+  text?: string;
+  copy?: string;
+  group?: string;
+  level?: string;
+};
 type OutboundCall = { method: string; url: string; payload?: PushPayload };
+type BindingCall = { method: string; path: string; payload?: PushPayload };
 const objects = new Map<string, Buffer>();
 const calls: OutboundCall[] = [];
+const bindingCalls: BindingCall[] = [];
 let failAttachment = false;
 let failDelete = false;
 let barkFailures = 0;
+let barkBindingPartialFail = false;
+async function collectModules(dir: string, entry: string): Promise<Array<{ type: 'ESModule' | 'CompiledWasm'; path: string }>> {
+  const files: string[] = [];
+  const walk = async (current: string) => {
+    for (const item of await readdir(current, { withFileTypes: true })) {
+      const full = join(current, item.name);
+      if (item.isDirectory()) await walk(full);
+      else if (item.name.endsWith('.js') || item.name.endsWith('.wasm')) files.push(full);
+    }
+  };
+  await walk(dir);
+  files.sort();
+  return [entry, ...files.filter(path => path !== entry)].map(path => ({
+    type: path.endsWith('.wasm') ? 'CompiledWasm' : 'ESModule',
+    path,
+  }));
+}
+
 const mf = new Miniflare(convertV4MiniflareOptions({
   rootPath: root, modulesRoot: `${root}/build`,
-  modules: [{type:'ESModule',path:`${root}/build/index.js`},{type:'CompiledWasm',path:`${root}/build/index_bg.wasm`}],
-  compatibilityDate: '2025-01-01', compatibilityFlags: ['global_fetch_strictly_public'],
+  modules: await collectModules(`${root}/build`, `${root}/build/index.js`),
+  compatibilityDate: '2026-10-01', compatibilityFlags: ['global_fetch_strictly_public'],
   bindings: { ADMIN_USERNAME:'local',ADMIN_PASSWORD:'local-password',JWT_SECRET:secret },
   d1Databases: ['DB'], unsafeTriggerHandlers: true,
+  serviceBindings: {
+    BARK: async request => {
+      const url = new URL(request.url);
+      const payload = await request.json() as PushPayload;
+      bindingCalls.push({ method: request.method, path: url.pathname, payload });
+      if (payload.device_keys) {
+        const data = payload.device_keys.map((device_key, index) =>
+          barkBindingPartialFail && index === 1
+            ? { code: 400, message: 'BadDeviceToken', device_key }
+            : { code: 200, message: 'success', device_key },
+        );
+        return Response.json({ code: 200, message: 'success', timestamp: 1, data });
+      }
+      return Response.json({ code: 200, message: 'success', timestamp: 1 });
+    },
+  },
   outboundService: async request => {
     const url = new URL(request.url);
     const call: OutboundCall = { method: request.method, url: request.url };
@@ -77,7 +122,7 @@ async function data(path: string, options?: Parameters<typeof request>[1]): Prom
 
 const settings = {
   r2_account_id: 'test', r2_access_key_id: 'local', r2_secret_access_key: 'local-secret',
-  r2_bucket: 'mail', telegram_enabled: false, bark_enabled: false,
+  r2_bucket: 'mail', telegram_enabled: false, bark_enabled: false, bark_mode: 'http',
   telegram_bot_token: '', telegram_chat_id: '', bark_device_key: '',
 };
 
@@ -129,19 +174,18 @@ try {
   };
   const forceDue = async (table: string) => sql(`UPDATE ${table} SET available_at = 0, lease_until = 0`);
 
-  // 旧邮件的列表验证码保持 null，详情仍可实时提取；无需批量回填。
-  await sql("INSERT INTO emails (id,subject,text_body,push_status) VALUES ('legacy','Verification code: 0042','keep body','ok')");
-  const legacyList = await data('/api/emails?q=0042');
-  assert.equal(legacyList.unread, 1);
-  assert.equal(legacyList.items[0]!.otp_code, null);
+  // 列表与详情统一读取入库保存的 otp_code，include_unread=0 省略未读总数。
+  await sql("INSERT INTO emails (id,subject,text_body,push_status,otp_code) VALUES ('stored-otp','Verification code: 0042','keep body','ok','0042')");
+  const otpList = await data('/api/emails?q=0042');
+  assert.equal(otpList.unread, 1);
+  assert.equal(otpList.items[0]!.otp_code, '0042');
   assert.deepEqual(await data('/api/emails?q=0042&include_unread=0'), {
-    items: legacyList.items,
-    next_cursor: legacyList.next_cursor,
+    items: otpList.items,
+    next_cursor: otpList.next_cursor,
   });
-  assert.equal((await data('/api/emails/legacy')).otp_code, '0042');
-  assert.equal(await db.prepare("SELECT otp_code FROM emails WHERE id='legacy'").first<string>('otp_code'), null);
-  await sql("DELETE FROM emails WHERE id='legacy'");
-  console.log('通过：全新建库、历史邮件无需回填、列表可空与详情实时提取');
+  assert.equal((await data('/api/emails/stored-otp')).otp_code, '0042');
+  await sql("DELETE FROM emails WHERE id='stored-otp'");
+  console.log('通过：全新建库、列表与详情统一读取入库验证码');
 
   const insert = (id: string, messageId: string | null, recipient: string) => db.prepare('INSERT OR IGNORE INTO emails (id,message_id,recipient) VALUES (?1,?2,?3)').bind(id, messageId, recipient).run();
   assert.equal((await insert('dedup-a','shared@example.test','a@example.test')).meta.changes,1);
@@ -355,6 +399,10 @@ try {
       assert(jobs.every(job=>job.status==='ok'),name);
       assert.equal(sent.length,2,name);
       for (const call of sent) assert((call.payload?.title ?? call.payload?.text)?.includes(expected),name);
+      const barkCall = sent.find(call => call.url.includes('api.day.app'));
+      assert.equal(barkCall?.payload?.copy, expected, `${name}: Bark copy`);
+      assert.equal(barkCall?.payload?.group, 'MailFlare', `${name}: Bark group`);
+      assert.equal(barkCall?.payload?.level, 'timeSensitive', `${name}: Bark level`);
     } else {
       assert.equal(jobs.length,0,name);
       assert.equal(sent.length,0,name);
@@ -379,4 +427,67 @@ try {
   assert.equal(newsletter.otp_code, null);
   assert.equal(await db.prepare('SELECT count(*) AS c FROM notification_jobs WHERE email_id=?1').bind(newsletterId).first<number>('c'),0);
   console.log('通过：新收长广告邮件的列表摘要与详情、正文后部中文 & 字符、无验证码不推送');
+
+  // Bark Service Binding：切换模式、多设备批量推送、测试推送、部分失败识别与验证码直连。
+  const currentSettings = (await (await request('/api/settings')).json() as OkEnvelope<SettingsView>).data;
+  assert.equal(currentSettings.bark_binding_available, true);
+  assert.equal(currentSettings.bark_mode, 'http');
+  const saveBindingRes = await request('/api/settings', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      r2_account_id: '0123456789abcdef0123456789abcdef',
+      telegram_enabled: false,
+      bark_enabled: true,
+      bark_mode: 'binding',
+      bark_device_key: 'phone-key, watch-key',
+    }),
+  });
+  const saveBindingBody = await saveBindingRes.json() as OkEnvelope<SettingsView>;
+  assert.equal(saveBindingRes.status, 200, JSON.stringify(saveBindingBody));
+  const savedBinding = saveBindingBody.data;
+  assert.equal(savedBinding.bark_mode, 'binding');
+  assert.equal(savedBinding.bark_binding_available, true);
+  assert.equal(savedBinding.bark_device_key_set, true);
+
+  const outboundBeforeBinding = calls.length;
+  const bindingBeforeTest = bindingCalls.length;
+  type TestPushResponse = OkEnvelope<{ channels: { name: string; status: string; message: string }[]; all_skipped: boolean }>;
+  const testOk = (await (await request('/api/settings/test-push', { method: 'POST' })).json() as TestPushResponse).data;
+  assert.equal(testOk.channels.find(c => c.name === 'Bark')?.status, 'ok');
+  assert.equal(calls.length, outboundBeforeBinding, 'Service Binding 测试推送不得走公网 HTTP');
+  assert.equal(bindingCalls.length, bindingBeforeTest + 1);
+  assert.equal(bindingCalls.at(-1)?.method, 'POST');
+  assert.equal(bindingCalls.at(-1)?.path, '/push');
+  assert.deepEqual(bindingCalls.at(-1)?.payload?.device_keys, ['phone-key', 'watch-key']);
+  assert.equal(bindingCalls.at(-1)?.payload?.copy, '123456');
+  assert.equal(bindingCalls.at(-1)?.payload?.group, 'MailFlare');
+  assert.equal(bindingCalls.at(-1)?.payload?.level, 'timeSensitive');
+
+  barkBindingPartialFail = true;
+  const testPartial = (await (await request('/api/settings/test-push', { method: 'POST' })).json() as TestPushResponse).data;
+  barkBindingPartialFail = false;
+  const barkPartial = testPartial.channels.find(c => c.name === 'Bark');
+  assert.equal(barkPartial?.status, 'failed');
+  assert(barkPartial?.message.includes('部分失败'), barkPartial?.message);
+
+  const bindingBeforeEmail = bindingCalls.length;
+  const barkOnlyRaw = [
+    'From: GitHub <noreply@github.com>', 'To: to@example.test',
+    'Message-ID: <binding-otp@example.test>', 'Date: Wed, 1 Jan 2020 00:00:00 +0000',
+    'Subject: GitHub verification code', 'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8', '', 'Your verification code is 739204',
+  ].join('\r\n');
+  await deliver(barkOnlyRaw);
+  await cron();
+  assert.equal(calls.filter(c => c.url.includes('api.day.app')).length, calls.slice(0, outboundBeforeBinding).filter(c => c.url.includes('api.day.app')).length);
+  assert.equal(bindingCalls.length, bindingBeforeEmail + 1);
+  assert.deepEqual(bindingCalls.at(-1)?.payload?.device_keys, ['phone-key', 'watch-key']);
+  assert.equal(bindingCalls.at(-1)?.payload?.copy, '739204');
+  assert.equal(bindingCalls.at(-1)?.payload?.group, 'MailFlare');
+  assert.equal(bindingCalls.at(-1)?.payload?.level, 'timeSensitive');
+  assert(bindingCalls.at(-1)?.payload?.title?.includes('739204'));
+  const bindingEmailId = await emailId('GitHub verification code');
+  assert.equal((await data(`/api/emails/${bindingEmailId}/export`)).push_status, 'ok');
+  console.log('通过：Bark Service Binding 切换、多设备批量推送、扩展参数与部分失败检测');
 } finally { await mf.dispose(); }

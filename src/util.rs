@@ -36,16 +36,14 @@ pub fn now_secs() -> i64 {
 
 /// 生成 `n` 字节随机数据。
 ///
-/// `getrandom` 在 wasm32 上走 WebCrypto（Cargo.toml 里已开启 `js` feature）。
+/// `getrandom` 在 wasm32 上走 WebCrypto（Cargo.toml 里已开启 `wasm_js` feature）。
 /// 极端情况下（例如自建运行时没暴露 crypto）退回 Math.random，
-/// 仅作为可用性兜底，不用于加密用途以外的敏感场景会另有说明。
+/// 仅作为可用性兜底。
 fn random_bytes(buf: &mut [u8]) {
-    // getrandom 0.4 把 `getrandom(&mut [u8])` 改名成了 `fill()`。
     if getrandom::fill(buf).is_ok() {
         return;
     }
     for b in buf.iter_mut() {
-        // 0..=255 的均匀取值不可靠，但兜底足够生成不冲突的 id。
         *b = (worker::js_sys::Math::random() * 256.0) as u8;
     }
 }
@@ -60,18 +58,7 @@ fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// 生成邮件主键：13 位十六进制毫秒时间戳 + 16 位十六进制随机数（共 29 字符）。
-///
-/// 这是 **ULID 的核心思想**：用定宽、大端、十六进制的时间戳做前缀，
-/// 因此字符串字典序 == 时间顺序。好处是 SQLite 的 B-tree 主键索引
-/// 只在最右端追加，不会因为随机主键到处插页造成写放大。
-///
-/// * 13 位十六进制可表示到 `0xFFFFFFFFFFFFF`，约公元 44680 年；
-/// * 116 位随机性（16 hex = 64 bit）在单用户场景下碰撞概率可忽略；
-/// * 全部字符为 `[0-9a-f]`，不含 `-`/`.`/`_`，可以安全参与附件复合 ID。
-///
-/// 与标准 ULID 的区别：没有做 Crockford Base32（用更简单的 hex），
-/// 也不保证同一毫秒内单调递增（随机后缀）。对本场景足够。
+/// 生成 29 字符时间前缀随机 ID（13 位十六进制毫秒时间戳 + 16 位十六进制随机数）。
 pub fn new_id() -> String {
     let mut rnd = [0u8; 8];
     random_bytes(&mut rnd);

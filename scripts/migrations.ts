@@ -74,10 +74,7 @@ export async function prepareDatabase(options: DatabaseOptions = {}): Promise<vo
     return requiredColumns[table].split(" ").filter(name => !columns.has(name)).map(name => `${table}.${name}`);
   });
   if (missing.length > 0) {
-    const hint = missing.length === 1 && missing[0] === "emails.otp_code"
-      ? "请先在 Cloudflare D1 控制台执行 scripts/sql/add-otp-code.sql，再重新部署。"
-      : "请先手动补齐旧版数据库结构；0001 仅供新库初始化，不能重放到已有数据库。";
-    throw new Error(`数据库缺少 ${missing.join("、")}。${hint} Worker 未发布`);
+    throw new Error(`数据库缺少 ${missing.join("、")}。请先按 migrations/0001_init.sql 补齐表结构，Worker 未发布`);
   }
   const emailColumns = schema[tables.indexOf("emails") + 1]!;
   for (const name of ["push_status", "otp_code"]) {
@@ -92,9 +89,8 @@ export async function prepareDatabase(options: DatabaseOptions = {}): Promise<vo
   const indexes = schema[tables.length + 1]!;
   const dedup = indexes.find(index => index["name"] === "idx_emails_message_recipient");
   const dedupColumns = schema[tables.length + 2]!.map(column => column["name"]);
-  if (dedup?.["unique"] !== 1 || dedup["partial"] !== 1 || dedupColumns.join(",") !== "message_id,recipient"
-    || indexes.some(index => index["name"] === "idx_emails_message_id")) {
-    throw new Error("邮件去重索引与按收件地址去重的结构不一致，请先手动完成旧版数据库升级，Worker 未发布");
+  if (dedup?.["unique"] !== 1 || dedup["partial"] !== 1 || dedupColumns.join(",") !== "message_id,recipient") {
+    throw new Error("缺少或损坏去重索引 idx_emails_message_recipient，Worker 未发布");
   }
-  console.log("    数据库结构检查通过；已有数据和迁移记录保持不变");
+  console.log("    数据库结构检查通过");
 }

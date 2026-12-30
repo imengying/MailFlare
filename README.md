@@ -46,18 +46,10 @@ Access Key ID / Secret Access Key（权限选 **Object Read & Write**，
 `bun run deploy` 会依次完成：
 
 1. **创建 D1 数据库**（已存在则跳过）
-2. **初始化或检查数据库结构**：全新数据库用 `0001_init.sql` 创建完整表结构；已有数据库只检查，不自动执行升级 SQL。缺少字段或旧版去重索引不兼容时会停止发布并提示原因。
+2. **初始化或检查数据库结构**：全新数据库用 `0001_init.sql` 创建完整表结构；已有数据库只校验表结构与索引，不重放初始化 SQL。
 3. 构建并上传 Worker
 
-首次部署会自动创建 D1 和表结构。已有数据库升级到列表验证码版本时，先在 Cloudflare → D1 → `mailflare` → Console 执行 `PRAGMA table_info(emails);`，若没有 `otp_code` 列，再执行一次：
-
-```sql
-ALTER TABLE emails ADD COLUMN otp_code TEXT;
-```
-
-SQL 也保存在 [`scripts/sql/add-otp-code.sql`](scripts/sql/add-otp-code.sql)。这适用于已完成原 `0002` 升级的数据库；更旧的数据库须先补齐原有结构。仓库不再保留 `0002`，其结构已合并进供新库使用的 `0001`。保留线上 `d1_migrations` 中的历史记录，不要删除记录或把新版 `0001` 重放到已有库。先执行加列 SQL，再部署新版 Worker；加列不影响旧版 Worker。
-
-R2 的四项配置（见第 6 步）在网页里填。
+R2 的四项配置（见第 7 步）在网页里填。
 
 ### 3. 存储划分
 
@@ -135,15 +127,18 @@ D1 的正文按设置里的「正文入库上限」截断；配置完整的 R2 �
 | 收信 | 单封大小上限、正文截断阈值、附件上限、上传并发 |
 | 邮件列表 | 每页条数 |
 
-Bark 在「设置 → 消息通知」里启用：服务地址默认 `https://api.day.app`，
-也可以填写自建服务的根地址；Device Key 单独填写，留空保存不会覆盖已存的 Key。
-保存后点击「测试」检查通知。验证码推送和收信失败告警都会使用已启用的渠道。
+Bark 在「设置 → 消息通知」里启用，默认使用 **Service Binding**，也可随时切换回 **HTTP 地址**：
+
+- **Service Binding（默认）**：通过 `wrangler.toml` 中的 `[[services]]`（`binding = "BARK"`, `service = "bark-worker"`）直接内部调用同账号下的 `bark-worker` 的 `POST /push`，不经过公网，也不受 `global_fetch_strictly_public` 或反向代理风控影响。部署前需确保同账号下已部署 `bark-worker`。
+- **HTTP 地址**：默认 `https://api.day.app`，也可填写自建服务的根地址。
+
+Device Key 单独填写，支持英文或中文逗号分隔多个设备 Key（例如同时推送到 iPhone 与 Apple Watch），留空保存不会覆盖已存的 Key。验证码推送自动附带 `copy`（一键复制验证码）、`group: "MailFlare"` 与 `level: "timeSensitive"`。保存后点击「测试」检查通知。验证码推送和收信失败告警都会使用已启用的渠道。
 
 设置页各分区标题旁的状态徽标会直接标出「未启用 / 配置不完整 / 已配置」，
 不必再靠读输入框占位符判断；Logo 与登录页背景填了地址就即时预览，格式不对会标红。
 侧栏底部的 **主题**（跟随系统 / 浅色 / 深色）保存在当前浏览器。邮件列表使用紧凑布局。
 
-新邮件入库时保存 `otp_code`，点击列表上对应邮件的验证码即可复制，邮件保持原来的已读状态。旧邮件不批量回填，仍可在详情页提取并复制验证码。验证码提取由入库、详情页与通知共用：依次检查主题、纯文本和 HTML，支持数字、大写字母数字混合及连字符分组码。4 位数字和空格分组码只在明确的验证语境下识别；空格分组会合并成连续数字，保留前导零。邮编、订单号、优惠码等语境会被排除；同等可信但不同的候选不自动选取。每部分最多分析前 4000 个文本字符，复杂排版或缺少验证关键词的邮件仍可能漏提，可查看原文。
+新邮件入库时提取并保存 `otp_code`，列表与详情直接读取该字段；点击列表上的验证码即可复制，邮件保持原来的已读状态。验证码提取依次检查主题、纯文本和 HTML，支持数字、大写字母数字混合及连字符分组码。4 位数字和空格分组码只在明确的验证语境下识别；空格分组会合并成连续数字，保留前导零。邮编、订单号、优惠码等语境会被排除；同等可信但不同的候选不自动选取。每部分最多分析前 4000 个文本字符，复杂排版或缺少验证关键词的邮件仍可能漏提，可查看原文。
 
 验证码按渠道独立处理：成功渠道不重发，失败渠道最多尝试 3 轮，间隔 1、2 分钟；从实际收信起超过 10 分钟就停止。渠道禁用或邮件已进回收站时跳过。网络请求超时或进程在发送成功后中断，可能出现重复通知，无法保证恰好一次送达。渠道原有的 POST/GET 或格式兼容回退可能在一轮中发起多个请求。
 
@@ -176,7 +171,7 @@ Token 可在登录后的浏览器开发者工具 Application → Local Storage �
 3. 添加 `wasm32-unknown-unknown`
 4. 设 `OPENSSL_INCLUDE_DIR` / `OPENSSL_LIB_DIR`，绕开 `openssl-sys`
    对 pkg-config 的探测（缺失会 panic）
-5. 装 `worker-build 0.8.7`（在临时目录执行，避开 `rust-toolchain.toml`
+5. 装 `worker-build 0.10.0`（在临时目录执行，避开 `rust-toolchain.toml`
    导致的 toolchain 覆盖报错）
 6. `bun install --frozen-lockfile` + 构建前端
 7. `worker-build --release`
@@ -206,7 +201,7 @@ bunx wrangler dev                # 另开一个终端起本地 Worker
 | `bun run deploy` | 准备 D1、构建并部署 |
 | `bun run check:d1` | 只读检查已初始化的线上 D1，可在构建前单独执行 |
 | `bun run test` | Rust、TS、列表竞态、D1 迁移和真实浏览器测试 |
-| `bun run check:migrations` | 用本地 D1 验证新库初始化、手动升级、结构检查及历史数据保留 |
+| `bun run check:migrations` | 用本地 D1 验证新库初始化与结构检查 |
 | `bun run check:integration` | 构建后用 Miniflare 验证收信、验证码、回收站、存储故障与通知重试 |
 | `bun run backup <新目录>` | 导出收件箱、回收站、原文及附件 |
 | `bun run lint` | clippy `-D warnings` |

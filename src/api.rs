@@ -32,6 +32,8 @@ struct ApiCtx<'a> {
     cfg: &'a Config,
     /// D1 里的后台设置。
     settings: &'a Settings,
+    /// 可选的 Bark Service Binding（`[[services]] binding = "BARK"`）。
+    bark_service: Option<worker::Fetcher>,
 }
 
 /// 前端与 API 同源部署，不需要 CORS。
@@ -49,10 +51,12 @@ pub async fn dispatch(mut req: Request, env: Env, path: &str) -> Response {
         Ok(settings) => settings,
         Err(e) => return e.into_response(),
     };
+    let bark_service = crate::notify::bark_service(&env);
     let ctx = ApiCtx {
         db: &db,
         cfg: &cfg,
         settings: &settings,
+        bark_service,
     };
     match route(&mut req, &ctx, path).await {
         Ok(r) => r,
@@ -145,7 +149,7 @@ async fn route(req: &mut Request, ctx: &ApiCtx<'_>, path: &str) -> AppResult<Res
             test_push(ctx).await
         }
         "/api/settings" => match method {
-            worker::Method::Get => Ok(ok_json(&ctx.settings.redacted())),
+            worker::Method::Get => Ok(ok_json(&ctx.settings.redacted(ctx.bark_service.is_some()))),
             worker::Method::Put => put_settings(req, ctx).await,
             _ => Err(method_not_allowed()),
         },
@@ -368,8 +372,6 @@ struct EmailDetailResponse {
     email: db::EmailDetail,
     /// 每个可下载附件的 URL（只包含成功转存到 R2 的）。
     attachment_urls: Vec<AttachmentUrl>,
-    /// 从这封邮件里提取到的验证码；没有则为空。
-    otp_code: Option<String>,
     original_url: Option<String>,
 }
 
@@ -394,11 +396,6 @@ async fn get_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
     // 生成下载票据（短时效，可放进 <img src="...?token=">）。
     // 有效期 10 分钟：足够用户读完一封邮件，又不会让 URL 被长期泄露可用。
     let dl_token = auth::issue_token(ctx.cfg, SCOPE_DL, id, DL_TICKET_TTL)?;
-
-    // 验证码在收信推送时已提取过一次，这里对详情实时再提取一次透出给前端，
-    // 用户不用进正文里手动找码。
-    let otp_code =
-        crate::otp::extract(&email.subject, &email.text_body, &email.html_body).map(|c| c.value);
 
     let attachment_urls = email
         .attachments
@@ -427,7 +424,6 @@ async fn get_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
         original_url,
         email,
         attachment_urls,
-        otp_code,
     }))
 }
 
@@ -552,13 +548,8 @@ async fn purge_email(ctx: &ApiCtx<'_>, id: &str) -> AppResult<Response> {
     }
     let email = db::get_email(db, id).await?.ok_or(AppError::NotFound)?;
     for att in &email.attachments {
-        if att.stored {
-            let key = if att.key.is_empty() {
-                r2::attachment_key(id, att.index)
-            } else {
-                att.key.clone()
-            };
-            r2::delete_object(ctx.settings, &key).await?;
+        if att.stored && !att.key.is_empty() {
+            r2::delete_object(ctx.settings, &att.key).await?;
         }
     }
     if let Some(key) = &email.raw_key {
@@ -617,19 +608,14 @@ async fn get_attachment(req: &Request, ctx: &ApiCtx<'_>, object_id: &str) -> App
         .iter()
         .find(|a| a.index == index)
         .ok_or(AppError::NotFound)?;
-    if !meta.stored {
+    if !meta.stored || meta.key.is_empty() {
         return Err(AppError::NotFound);
     }
 
-    let key = if meta.key.is_empty() {
-        r2::attachment_key(email_id, index)
-    } else {
-        meta.key.clone()
-    };
-
     // 3. 把客户端的 Range 头透传给 S3（不参与签名）。
     let range = req.headers().get("range").ok().flatten();
-    let Some(upstream) = r2::get_attachment(ctx.settings, &key, range.as_deref()).await? else {
+    let Some(upstream) = r2::get_attachment(ctx.settings, &meta.key, range.as_deref()).await?
+    else {
         return Err(AppError::NotFound);
     };
     let status = upstream.status_code();
@@ -754,7 +740,8 @@ fn describe(name: &'static str, result: crate::notify::ChannelResult) -> TestPus
 /// 用 `ctx.settings`（dispatch 已读过库），所以测的是**保存后**的配置。
 /// 前端若改了表单还没保存，这里测不到新值——按钮旁有说明。
 async fn test_push(ctx: &ApiCtx<'_>) -> AppResult<Response> {
-    let (telegram, bark) = crate::notify::test_push(ctx.settings).await;
+    let (telegram, bark) =
+        crate::notify::test_push(ctx.settings, ctx.bark_service.as_ref()).await;
     let channels = [describe("Telegram", telegram), describe("Bark", bark)];
     // 两个都没启用时提示用户，而不是返回一个「成功但什么都没发」的假结果。
     let all_skipped = channels.iter().all(|c| c.status == "skipped");
@@ -833,6 +820,7 @@ struct SettingsPatch {
     telegram_chat_id: Option<String>,
 
     bark_enabled: Option<bool>,
+    bark_mode: Option<config::BarkMode>,
     bark_server: Option<String>,
     bark_device_key: Option<String>,
 
@@ -873,10 +861,11 @@ async fn put_settings(req: &mut Request, ctx: &ApiCtx<'_>) -> AppResult<Response
         .map_err(|_| AppError::BadRequest("请求体必须是 JSON".into()))?;
 
     let mut settings = config::load_settings(ctx.db).await?;
+    let bark_server_patched = patch.bark_server.is_some();
 
-    // 布尔与数值：有值就覆盖。
+    // 布尔、枚举与数值：有值就覆盖。
     apply!(patch => settings;
-        telegram_enabled, bark_enabled,
+        telegram_enabled, bark_enabled, bark_mode,
         max_body_bytes, max_message_bytes, max_attachment_bytes, r2_concurrency,
         page_size_default, page_size_max,
     );
@@ -929,7 +918,9 @@ async fn put_settings(req: &mut Request, ctx: &ApiCtx<'_>) -> AppResult<Response
             return Err(AppError::BadRequest(format!("{label}地址格式不合法")));
         }
     }
-    if !settings.bark_server_valid() {
+    if (settings.bark_mode == config::BarkMode::Http || bark_server_patched)
+        && !settings.bark_server_valid()
+    {
         return Err(AppError::BadRequest(
             "Bark 服务地址必须是有效的 http:// 或 https:// 地址，且不能包含账号密码、查询参数或片段".into(),
         ));
@@ -941,7 +932,15 @@ async fn put_settings(req: &mut Request, ctx: &ApiCtx<'_>) -> AppResult<Response
             "启用 Telegram 推送必须同时填写 Bot Token 与 Chat ID".into(),
         ));
     }
-    if settings.bark_enabled && settings.bark_device_key.is_empty() {
+    if settings.bark_enabled
+        && settings.bark_mode == config::BarkMode::Binding
+        && ctx.bark_service.is_none()
+    {
+        return Err(AppError::BadRequest(
+            "当前 Worker 未检测到 BARK 服务绑定，请先在 wrangler.toml 或 Cloudflare 控制台将 BARK 绑定到 bark-worker".into(),
+        ));
+    }
+    if settings.bark_enabled && settings.bark_device_keys().is_empty() {
         return Err(AppError::BadRequest(
             "启用 Bark 推送必须填写 Device Key".into(),
         ));
@@ -988,5 +987,5 @@ async fn put_settings(req: &mut Request, ctx: &ApiCtx<'_>) -> AppResult<Response
     }
 
     config::save_settings(ctx.db, &settings).await?;
-    Ok(ok_json(&settings.redacted()))
+    Ok(ok_json(&settings.redacted(ctx.bark_service.is_some())))
 }

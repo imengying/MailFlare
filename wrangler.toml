@@ -2,12 +2,13 @@
 name = "mailflare"
 
 # 由 [build] 生成，不要手改。
-main = "build/worker/shim.mjs"
+main = "build/index.js"
 
-compatibility_date = "2025-01-01"
+compatibility_date = "2026-10-01"
 # 强制全局 fetch 只走公网：默认允许请求「同账号内的私有来源」，
-# 而推送目标是第三方服务（Bark / Telegram），走公网才是预期行为。
-# 配错了也不会静默访问到内部资源。
+# 而第三方推送目标（Telegram / 公网 Bark）走公网才是预期行为。
+# 同账号内的 bark-worker 通过下方 [[services]] 显式服务绑定直连，
+# 不受此标志影响，也不会静默访问到未声明的内部资源。
 compatibility_flags = ["global_fetch_strictly_public"]
 workers_dev = true
 
@@ -26,6 +27,13 @@ command = "bash scripts/build.sh"
 binding = "DB"
 database_name = "mailflare"
 migrations_dir = "migrations"
+
+# Service Binding：直连同账号下的 bark-worker，走 Cloudflare 内部调用，
+# 无需经过公网或反向代理。需确保同账号下已部署名为 bark-worker 的 Worker；
+# 网页设置中仍可随时切回自定义 HTTP 服务地址。
+[[services]]
+binding = "BARK"
+service = "bark-worker"
 
 # R2 走 S3 API，不用 Worker 绑定。四项配置在网页「设置」里填。
 
