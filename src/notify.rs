@@ -18,6 +18,8 @@ const BARK_BINDING_PUSH_URL: &str = "https://bark-worker/push";
 const BARK_GROUP: &str = "MailFlare";
 /// 验证码推送时效性等级（iOS Time Sensitive）。
 const BARK_OTP_LEVEL: &str = "timeSensitive";
+/// 验证码在 Bark 中的保存有效期（秒）：到期后由 Bark 自动清理历史与通知中心。
+const BARK_OTP_TTL_SECS: u32 = 600;
 
 /// 单次推送的网络超时。
 const PUSH_TIMEOUT: Duration = Duration::from_secs(8);
@@ -361,6 +363,7 @@ struct BarkOptions<'a> {
     copy: Option<&'a str>,
     group: Option<&'a str>,
     level: Option<&'a str>,
+    ttl: Option<u32>,
 }
 
 /// Bark v2 推送请求体。
@@ -381,6 +384,8 @@ struct BarkPayload<'a> {
     group: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     level: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl: Option<u32>,
 }
 
 fn build_bark_payload<'a>(
@@ -402,6 +407,7 @@ fn build_bark_payload<'a>(
         copy: options.copy,
         group: options.group,
         level: options.level,
+        ttl: options.ttl,
     }
 }
 
@@ -621,7 +627,11 @@ fn bark_get_url(
         encode(title),
         encode(body),
     ))?;
-    if options.copy.is_some() || options.group.is_some() || options.level.is_some() {
+    if options.copy.is_some()
+        || options.group.is_some()
+        || options.level.is_some()
+        || options.ttl.is_some()
+    {
         let mut pairs = url.query_pairs_mut();
         if let Some(copy) = options.copy {
             pairs.append_pair("copy", copy);
@@ -631,6 +641,9 @@ fn bark_get_url(
         }
         if let Some(level) = options.level {
             pairs.append_pair("level", level);
+        }
+        if let Some(ttl) = options.ttl {
+            pairs.append_pair("ttl", &ttl.to_string());
         }
     }
     Ok(url)
@@ -699,6 +712,7 @@ async fn push_bark(ctx: &PushContext<'_>) -> ChannelResult {
             copy: Some(&code.value),
             group: Some(BARK_GROUP),
             level: Some(BARK_OTP_LEVEL),
+            ttl: Some(BARK_OTP_TTL_SECS),
         },
     )
     .await
@@ -740,6 +754,7 @@ pub async fn test_push(
                 copy: Some("123456"),
                 group: Some(BARK_GROUP),
                 level: Some(BARK_OTP_LEVEL),
+                ttl: Some(BARK_OTP_TTL_SECS),
             },
         )
         .await
@@ -874,6 +889,7 @@ pub async fn alert_inbound_failure(
                         copy: None,
                         group: Some(BARK_GROUP),
                         level: None,
+                        ttl: None,
                     },
                 )
                 .await
@@ -975,6 +991,7 @@ mod tests {
                 copy: Some("482913"),
                 group: Some(BARK_GROUP),
                 level: Some(BARK_OTP_LEVEL),
+                ttl: Some(BARK_OTP_TTL_SECS),
             },
         );
         let single_json = serde_json::to_value(single).unwrap();
@@ -983,6 +1000,7 @@ mod tests {
         assert_eq!(single_json["copy"], "482913");
         assert_eq!(single_json["group"], "MailFlare");
         assert_eq!(single_json["level"], "timeSensitive");
+        assert_eq!(single_json["ttl"], 600);
 
         let batch = build_bark_payload(
             &["phone-key", "watch-key"],
@@ -992,6 +1010,7 @@ mod tests {
                 copy: Some("482913"),
                 group: Some(BARK_GROUP),
                 level: Some(BARK_OTP_LEVEL),
+                ttl: Some(BARK_OTP_TTL_SECS),
             },
         );
         let batch_json = serde_json::to_value(batch).unwrap();
@@ -1000,6 +1019,7 @@ mod tests {
         assert_eq!(batch_json["copy"], "482913");
         assert_eq!(batch_json["group"], "MailFlare");
         assert_eq!(batch_json["level"], "timeSensitive");
+        assert_eq!(batch_json["ttl"], 600);
     }
 
     #[test]
@@ -1052,6 +1072,7 @@ mod tests {
                 copy: Some("482913"),
                 group: Some(BARK_GROUP),
                 level: Some(BARK_OTP_LEVEL),
+                ttl: Some(BARK_OTP_TTL_SECS),
             },
         )
         .unwrap();
@@ -1062,6 +1083,7 @@ mod tests {
                 ("copy".into(), "482913".into()),
                 ("group".into(), "MailFlare".into()),
                 ("level".into(), "timeSensitive".into()),
+                ("ttl".into(), "600".into()),
             ]
         );
     }

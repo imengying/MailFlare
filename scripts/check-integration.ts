@@ -17,6 +17,7 @@ type PushPayload = {
   copy?: string;
   group?: string;
   level?: string;
+  ttl?: number;
 };
 type OutboundCall = { method: string; url: string; payload?: PushPayload };
 type BindingCall = { method: string; path: string; payload?: PushPayload };
@@ -403,6 +404,7 @@ try {
       assert.equal(barkCall?.payload?.copy, expected, `${name}: Bark copy`);
       assert.equal(barkCall?.payload?.group, 'MailFlare', `${name}: Bark group`);
       assert.equal(barkCall?.payload?.level, 'timeSensitive', `${name}: Bark level`);
+      assert.equal(barkCall?.payload?.ttl, 600, `${name}: Bark ttl`);
     } else {
       assert.equal(jobs.length,0,name);
       assert.equal(sent.length,0,name);
@@ -463,6 +465,7 @@ try {
   assert.equal(bindingCalls.at(-1)?.payload?.copy, '123456');
   assert.equal(bindingCalls.at(-1)?.payload?.group, 'MailFlare');
   assert.equal(bindingCalls.at(-1)?.payload?.level, 'timeSensitive');
+  assert.equal(bindingCalls.at(-1)?.payload?.ttl, 600);
 
   barkBindingPartialFail = true;
   const testPartial = (await (await request('/api/settings/test-push', { method: 'POST' })).json() as TestPushResponse).data;
@@ -486,6 +489,7 @@ try {
   assert.equal(bindingCalls.at(-1)?.payload?.copy, '739204');
   assert.equal(bindingCalls.at(-1)?.payload?.group, 'MailFlare');
   assert.equal(bindingCalls.at(-1)?.payload?.level, 'timeSensitive');
+  assert.equal(bindingCalls.at(-1)?.payload?.ttl, 600);
   assert(bindingCalls.at(-1)?.payload?.title?.includes('739204'));
   const bindingEmailId = await emailId('GitHub verification code');
   assert.equal((await data(`/api/emails/${bindingEmailId}/export`)).push_status, 'ok');

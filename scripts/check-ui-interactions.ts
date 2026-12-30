@@ -99,9 +99,13 @@ export async function checkInteractions(browser: Browser, html: string): Promise
     await page.locator("#site-name").fill("新站点");
     assert(await page.locator("#settings-dirty").isVisible());
     assert(await page.locator("#settings-save").isEnabled());
+    assert(await page.locator("#test-push").isDisabled());
+    assert(await page.locator("#test-push-hint").isVisible());
     await page.locator("#site-name").fill("MailFlare");
     assert(await page.locator("#settings-save").isDisabled(), "改回原值时无需保存");
     assert(await page.locator("#settings-dirty").isHidden());
+    assert(await page.locator("#test-push").isEnabled());
+    assert(await page.locator("#test-push-hint").isHidden());
     await page.locator("#bark-enabled").check();
     assert(await page.locator("#settings-save").isEnabled());
     await page.locator("#bark-enabled").uncheck();

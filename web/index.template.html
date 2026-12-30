@@ -424,55 +424,78 @@
 
   #settings-view { position: relative; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
   .settings-form {
-    --settings-save-right: 36px;
-    --settings-save-bottom: max(16px, env(safe-area-inset-bottom));
-    --settings-scroll-bottom: calc(var(--settings-save-bottom) + 60px);
-    position: relative; width: min(1440px, 100%); height: 100%; min-height: 0; margin: 0 auto; display: flex; flex-direction: column;
+    --settings-max: 920px;
+    --settings-pad: max(28px, calc((100% - var(--settings-max)) / 2));
+    --settings-save-right: var(--settings-pad);
+    --settings-save-bottom: max(18px, env(safe-area-inset-bottom));
+    --settings-scroll-bottom: calc(var(--settings-save-bottom) + 68px);
+    position: relative; width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column;
   }
-  .settings-head { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 14px 36px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(16px); flex-shrink: 0; }
-  .settings-heading { flex: 1; min-width: 0; }
-  .settings-heading h2 { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 650; letter-spacing: -.25px; }
-  .settings-dirty { margin: 4px 0 0; font-size: 12px; color: var(--avatar-amber-fg); }
+  .settings-head {
+    display: flex; align-items: center; gap: 12px; min-height: 60px;
+    padding: 12px var(--settings-pad);
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    backdrop-filter: blur(12px);
+    flex-shrink: 0;
+  }
+  .settings-heading { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+  .settings-heading h2 { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 650; letter-spacing: -.2px; }
+  .settings-dirty { margin: 0; padding: 2px 9px; border-radius: 99px; background: var(--avatar-amber-bg); font-size: 11.5px; font-weight: 600; color: var(--avatar-amber-fg); }
   .settings-menu { display: none; flex-shrink: 0; }
-  .settings-error { margin: 0 36px 16px; padding: 10px 12px; border-radius: 9px; background: var(--danger-soft); flex-shrink: 0; }
+  .settings-error { margin: 14px var(--settings-pad) 0; padding: 10px 12px; border-radius: 9px; background: var(--danger-soft); flex-shrink: 0; }
   .settings-error:empty { display: none; }
   .settings-content {
     flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-    display: grid; grid-auto-rows: max-content; align-content: start; gap: 14px;
-    padding: 16px 36px var(--settings-scroll-bottom);
+    display: flex; flex-direction: column;
+    padding: 26px var(--settings-pad) var(--settings-scroll-bottom);
     scroll-padding-bottom: var(--settings-scroll-bottom);
   }
-  .settings-section { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }
-  .settings-section::before { content: ""; position: absolute; inset: 0 0 auto; height: 1px; background: linear-gradient(90deg, var(--accent-ring), transparent 70%); }
-  .settings-section-head { display: flex; align-items: flex-start; gap: 12px; padding: 20px 22px 17px; }
-  .settings-section-text { min-width: 0; flex: 1; }
+  .settings-section {
+    display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px 32px; align-items: start;
+    padding: 26px 0; border-top: 1px solid var(--border);
+  }
+  .settings-section:first-child { padding-top: 0; border-top: 0; }
+  .settings-section-head { min-width: 0; padding-top: 2px; }
   .settings-section-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+  .settings-section-title .icon { width: 16px; height: 16px; color: var(--text-dim); flex-shrink: 0; }
+  .settings-section-head h3 { margin: 0; font-size: 14px; line-height: 1.4; font-weight: 650; letter-spacing: -.1px; }
+  .settings-section-head p { margin: 6px 0 0; color: var(--text-faint); font-size: 12.5px; line-height: 1.6; }
   .settings-badge { display: inline-flex; align-items: center; padding: 0 8px; border-radius: 99px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
   .settings-badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
   .settings-badge.warn { color: var(--avatar-amber-fg); background: var(--avatar-amber-bg); }
   .settings-badge.off { color: var(--text-faint); background: var(--surface-3); }
-  /* Logo / 背景的即时预览：填了地址就显示图片，填错则退回默认图标。 */
-  .media-field { display: flex; align-items: flex-start; gap: 12px; }
-  .media-input { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-  .media-input .hint { margin: 0; }
-  .media-preview { flex: 0 0 auto; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2); overflow: hidden; color: var(--accent); }
-  .media-preview.wide { width: 112px; height: 63px; }
-  .media-preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .media-preview.wide img { object-fit: cover; }
-  .media-preview .icon { width: 20px; height: 20px; }
-  .media-preview.invalid { border-color: var(--danger); }
-  .settings-section-icon { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 auto; border-radius: 11px; color: var(--accent); background: linear-gradient(135deg, var(--accent-soft), color-mix(in srgb, var(--accent-soft) 25%, var(--surface))); border: 1px solid color-mix(in srgb, var(--border) 50%, var(--accent)); }
-  .settings-section-icon .icon { width: 18px; height: 18px; }
-  .settings-section-head h3 { margin: 0; font-size: 14px; line-height: 1.5; font-weight: 650; letter-spacing: -.1px; }
-  .settings-section-head p { margin: 3px 0 0; color: var(--text-faint); font-size: 12px; line-height: 1.6; }
-  .settings-section-body { padding: 0 22px 22px; }
-  .settings-grid { display: grid; gap: 17px 18px; }
+  .settings-card { min-width: 0; padding: 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+  .settings-card.flush { padding: 0; overflow: hidden; }
+  .settings-card-part { padding: 18px 20px; }
+  .settings-card-part + .settings-card-part { border-top: 1px solid var(--border); }
+  .settings-grid { display: grid; gap: 16px; }
+  .settings-grid.two-column { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-grid .field { margin: 0; }
   .field.full { grid-column: 1 / -1; }
-  .notification-grid { display: grid; gap: 16px; }
-  .notification-channel { min-width: 0; padding: 17px; border: 1px solid var(--border); border-radius: 12px; background: linear-gradient(140deg, var(--accent-wash), transparent 60%), var(--surface-2); }
-  .push-test { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border); }
-  .push-test-result { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+  /* Logo / 背景预览与 42px 输入框等高齐平。 */
+  .media-row { display: flex; align-items: center; gap: 10px; }
+  .media-row .input { flex: 1 1 auto; min-width: 0; }
+  .media-preview { flex: 0 0 auto; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); overflow: hidden; color: var(--text-faint); }
+  .media-preview.wide { width: 75px; height: 42px; }
+  .media-preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .media-preview.wide img { object-fit: cover; }
+  .media-preview .icon { width: 18px; height: 18px; }
+  .media-preview.invalid { border-color: var(--danger); color: var(--danger); }
+  .channel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+  .channel-title { display: flex; align-items: center; gap: 8px; }
+  .channel-title .icon { width: 16px; height: 16px; color: var(--accent); }
+  .channel-title h4 { margin: 0; font-size: 13.5px; font-weight: 650; }
+  .channel-head .switch { gap: 7px; }
+  .channel-head .switch label { font-size: 12px; color: var(--text-dim); }
+  .channel-fields { display: grid; gap: 14px; }
+  .channel-fields .field { margin: 0; }
+  .push-test {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 13px 20px; border-top: 1px solid var(--border); background: var(--surface-2);
+  }
+  .push-test-hint { margin: 0; font-size: 12px; color: var(--avatar-amber-fg); }
+  .push-test-result { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
   .push-test-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
   .push-test-row .dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; }
   .push-test-row.ok .dot { background: var(--ok); }
@@ -480,19 +503,13 @@
   .push-test-row.skipped .dot { background: var(--text-faint); }
   .push-test-row .name { font-weight: 600; color: var(--text); }
   .push-test-row .msg { color: var(--text-dim); }
-  .channel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
-  .channel-title { display: flex; align-items: center; gap: 8px; }
-  .channel-title .icon { width: 17px; height: 17px; color: var(--accent); }
-  .channel-title h4 { margin: 0; font-size: 13px; font-weight: 650; }
-  .channel-head .switch { gap: 7px; }
-  .channel-head .switch label { font-size: 12px; color: var(--text-dim); }
   .mode-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-3); }
   .mode-option { position: relative; display: flex; align-items: center; justify-content: center; min-height: 34px; padding: 6px 10px; border-radius: 7px; font-size: 12.5px; font-weight: 550; color: var(--text-dim); cursor: pointer; transition: background .16s, color .16s, box-shadow .16s; text-align: center; }
   .mode-option input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   .mode-option:has(input:checked) { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
   .mode-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
   .mode-option:has(input:disabled) { opacity: .6; cursor: not-allowed; }
-  .binding-note { margin: 0; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface); font-size: 12px; line-height: 1.6; color: var(--text-dim); }
+  .binding-note { margin: 0; padding: 8px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; line-height: 1.55; color: var(--text-dim); }
   .binding-note.ok { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); }
   .binding-note.warn { border-color: color-mix(in srgb, var(--avatar-amber-fg) 35%, var(--border)); color: var(--avatar-amber-fg); background: var(--avatar-amber-bg); }
   #settings-save {
@@ -513,8 +530,9 @@
   #app-view.settings-open .list-pane, #app-view.settings-open .detail-pane { display: none; }
   #app-view.settings-open .split { grid-template-columns: minmax(0, 1fr); }
   #app-view.settings-open #settings-view { grid-column: 1 / -1; }
-  @media (min-width: 1200px) {
-    .settings-grid.two-column, .notification-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 960px) {
+    .settings-section { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 22px 0; }
+    .settings-section-head { padding-top: 0; }
   }
 
   #toast { position: fixed; left: 50%; bottom: max(28px, env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(10px); background: var(--text); color: var(--surface); padding: 11px 18px; border: 1px solid color-mix(in srgb, var(--text) 75%, var(--surface)); border-radius: 12px; font-size: 13px; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s; z-index: 60; max-width: min(480px, 90vw); text-align: center; }
@@ -573,10 +591,7 @@
     .detail-head { padding: 18px 20px; }
     .detail-subject { font-size: 19px; }
     .body-wrap { padding: 16px 12px 32px; }
-    .settings-head { padding-inline: 22px; }
-    .settings-form { --settings-save-right: 22px; }
-    .settings-content { padding-inline: 22px; }
-    .settings-error { margin-inline: 22px; }
+    .settings-form { --settings-pad: 22px; }
   }
   @media (max-width: 600px) {
     .login-card { padding: 30px 24px; border-radius: 18px; }
@@ -599,15 +614,14 @@
     .detail-avatar { width: 32px; height: 32px; }
     .body-wrap { padding: 14px 8px 28px; }
     .attachment-list { grid-template-columns: 1fr; }
-    .settings-head { min-height: 64px; padding: 11px 16px; }
-    .settings-heading h2 { font-size: 16px; }
-    .settings-error { margin: 0 16px 14px; }
-    .settings-form { --settings-save-right: 16px; }
-    .settings-content { gap: 12px; padding-top: 12px; padding-inline: 12px; }
-    .settings-section-head { padding: 17px 16px 14px; }
-    .settings-section-body { padding: 0 16px 18px; }
-    .media-preview { width: 44px; height: 44px; }
-    .media-preview.wide { width: 88px; height: 50px; }
+    .settings-form { --settings-pad: 16px; }
+    .settings-head { min-height: 58px; padding-block: 10px; }
+    .settings-content { padding-top: 16px; }
+    .settings-section { padding: 18px 0; }
+    .settings-grid.two-column { grid-template-columns: minmax(0, 1fr); }
+    .settings-card { padding: 16px; }
+    .settings-card-part { padding: 16px; }
+    .push-test { padding: 12px 16px; }
   }
   .confirm-dialog { width: min(420px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); }
   .confirm-dialog::backdrop { background: rgba(10, 14, 25, .45); backdrop-filter: blur(3px); }
@@ -731,89 +745,16 @@
           <div class="settings-content">
             <section class="settings-section">
               <header class="settings-section-head">
-                <span class="settings-section-icon"><span data-icon="palette"></span></span>
-                <div class="settings-section-text">
-                  <div class="settings-section-title"><h3>外观</h3><span class="settings-badge" data-badge="appearance" hidden></span></div>
-                  <p>站点名称与图片，显示在登录页和侧栏。</p>
-                </div>
+                <div class="settings-section-title"><span data-icon="bell"></span><h3>消息通知</h3><span class="settings-badge" data-badge="notify" hidden></span></div>
+                <p>仅在邮件含验证码或收信异常时推送，普通邮件不打扰。</p>
               </header>
-              <div class="settings-section-body settings-grid two-column">
-                <div class="field">
-                  <label for="site-name">站点名称</label>
-                  <input class="input" id="site-name" autocomplete="off" maxlength="40" placeholder="MailFlare">
-                </div>
-                <div class="field">
-                  <label for="site-logo">Logo 地址</label>
-                  <div class="media-field">
-                    <div class="media-input">
-                      <input class="input" id="site-logo" autocomplete="off" placeholder="https://example.com/logo.png" aria-describedby="site-logo-hint">
-                      <p class="hint" id="site-logo-hint">仅支持 https:// 图片地址，留空使用默认 Logo。</p>
-                    </div>
-                    <span class="media-preview" id="site-logo-preview" aria-hidden="true"><span data-icon="mail"></span></span>
+              <div class="settings-card flush">
+                <div class="settings-card-part">
+                  <div class="channel-head">
+                    <div class="channel-title"><span data-icon="bell"></span><h4>Bark</h4></div>
+                    <div class="switch"><input type="checkbox" id="bark-enabled"><label for="bark-enabled">启用</label></div>
                   </div>
-                </div>
-                <div class="field full">
-                  <label for="site-background">登录页背景</label>
-                  <div class="media-field">
-                    <div class="media-input">
-                      <input class="input" id="site-background" autocomplete="off" placeholder="https://example.com/bg.jpg" aria-describedby="site-background-hint">
-                      <p class="hint" id="site-background-hint">仅支持 https:// 图片地址，留空使用默认背景。</p>
-                    </div>
-                    <span class="media-preview wide" id="site-background-preview" aria-hidden="true"><span data-icon="image"></span></span>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section class="settings-section">
-              <header class="settings-section-head">
-                <span class="settings-section-icon"><span data-icon="shield"></span></span>
-                <div class="settings-section-text">
-                  <div class="settings-section-title"><h3>安全</h3><span class="settings-badge" data-badge="security" hidden></span></div>
-                  <p id="turnstile-settings-hint">启用人机验证需同时配置 Site Key 和 Secret Key；已配置的 Secret 留空表示不修改。</p>
-                </div>
-              </header>
-              <div class="settings-section-body settings-grid two-column">
-                <div class="field">
-                  <label for="ts-site-key">Site Key</label>
-                  <input class="input" id="ts-site-key" aria-describedby="turnstile-settings-hint" autocomplete="off" placeholder="0x4AAA...">
-                </div>
-                <div class="field">
-                  <label for="ts-secret">Secret Key</label>
-                  <input class="input" id="ts-secret" aria-describedby="turnstile-settings-hint" type="password" autocomplete="off" placeholder="0x4AAA...">
-                </div>
-              </div>
-            </section>
-
-            <section class="settings-section">
-              <header class="settings-section-head">
-                <span class="settings-section-icon"><span data-icon="bell"></span></span>
-                <div class="settings-section-text">
-                  <div class="settings-section-title"><h3>消息通知</h3><span class="settings-badge" data-badge="notify" hidden></span></div>
-                  <p>只在邮件含验证码时推送，普通邮件不打扰。</p>
-                </div>
-              </header>
-              <div class="settings-section-body">
-                <div class="notification-grid">
-                  <div class="notification-channel">
-                    <div class="channel-head">
-                      <div class="channel-title"><span data-icon="send"></span><h4>Telegram</h4></div>
-                      <div class="switch"><input type="checkbox" id="tg-enabled"><label for="tg-enabled">启用</label></div>
-                    </div>
-                    <div class="field">
-                      <label for="tg-token">Bot Token</label>
-                      <input class="input" id="tg-token" type="password" autocomplete="off" placeholder="123456:ABC-DEF...">
-                    </div>
-                    <div class="field">
-                      <label for="tg-chat">Chat ID</label>
-                      <input class="input" id="tg-chat" autocomplete="off" placeholder="123456789">
-                    </div>
-                  </div>
-                  <div class="notification-channel">
-                    <div class="channel-head">
-                      <div class="channel-title"><span data-icon="bell"></span><h4>Bark</h4></div>
-                      <div class="switch"><input type="checkbox" id="bark-enabled"><label for="bark-enabled">启用</label></div>
-                    </div>
+                  <div class="channel-fields">
                     <div class="field">
                       <span class="field-label" id="bark-mode-label">推送方式</span>
                       <div class="mode-switch" role="radiogroup" aria-labelledby="bark-mode-label">
@@ -834,8 +775,25 @@
                     </div>
                   </div>
                 </div>
+                <div class="settings-card-part">
+                  <div class="channel-head">
+                    <div class="channel-title"><span data-icon="send"></span><h4>Telegram</h4></div>
+                    <div class="switch"><input type="checkbox" id="tg-enabled"><label for="tg-enabled">启用</label></div>
+                  </div>
+                  <div class="settings-grid two-column">
+                    <div class="field">
+                      <label for="tg-token">Bot Token</label>
+                      <input class="input" id="tg-token" type="password" autocomplete="off" placeholder="123456:ABC-DEF...">
+                    </div>
+                    <div class="field">
+                      <label for="tg-chat">Chat ID</label>
+                      <input class="input" id="tg-chat" autocomplete="off" placeholder="123456789">
+                    </div>
+                  </div>
+                </div>
                 <div class="push-test">
-                  <button class="btn sm" type="button" id="test-push">测试</button>
+                  <button class="btn sm" type="button" id="test-push">测试推送</button>
+                  <p class="push-test-hint" id="test-push-hint" hidden>有未保存更改，请先保存后再测试</p>
                   <div class="push-test-result" id="test-push-result" hidden></div>
                   <div class="push-test-result" id="last-push-result" hidden></div>
                 </div>
@@ -844,13 +802,29 @@
 
             <section class="settings-section">
               <header class="settings-section-head">
-                <span class="settings-section-icon"><span data-icon="database"></span></span>
-                <div class="settings-section-text">
-                  <div class="settings-section-title"><h3>附件存储</h3><span class="settings-badge" data-badge="storage" hidden></span></div>
-                  <p>附件经 S3 API 存入 R2，路径前缀 <code>mail/</code>。</p>
-                </div>
+                <div class="settings-section-title"><span data-icon="filter"></span><h3>收信过滤</h3><span class="settings-badge" data-badge="filter" hidden></span></div>
+                <p>黑名单命中直接丢弃；白名单留空表示接收本域任意地址。</p>
               </header>
-              <div class="settings-section-body settings-grid two-column">
+              <div class="settings-card settings-grid two-column">
+                <div class="field">
+                  <label for="blocked-senders">发件人黑名单</label>
+                  <textarea class="input textarea" id="blocked-senders" rows="4" placeholder="spam@example.com&#10;@ads.example.com&#10;bad-domain.com" aria-describedby="blocked-senders-hint"></textarea>
+                  <p class="hint" id="blocked-senders-hint">每行一条，支持完整地址、<code>@域名</code> 或纯域名，命中静默丢弃。</p>
+                </div>
+                <div class="field">
+                  <label for="allowed-recipients">收件人白名单</label>
+                  <textarea class="input textarea" id="allowed-recipients" rows="4" placeholder="留空 = 接收本域任意地址" aria-describedby="allowed-recipients-hint"></textarea>
+                  <p class="hint" id="allowed-recipients-hint">填写后仅接收匹配地址，其余邮件静默丢弃且不退信。</p>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-section">
+              <header class="settings-section-head">
+                <div class="settings-section-title"><span data-icon="database"></span><h3>附件存储</h3><span class="settings-badge" data-badge="storage" hidden></span></div>
+                <p>经 S3 API 存入 Cloudflare R2，路径前缀 <code>mail/</code>。</p>
+              </header>
+              <div class="settings-card settings-grid two-column">
                 <div class="field">
                   <label for="r2-account">账号 ID</label>
                   <input class="input" id="r2-account" autocomplete="off" placeholder="32 位十六进制" spellcheck="false" autocapitalize="off">
@@ -872,76 +846,89 @@
 
             <section class="settings-section">
               <header class="settings-section-head">
-                <span class="settings-section-icon"><span data-icon="filter"></span></span>
-                <div class="settings-section-text">
-                  <div class="settings-section-title"><h3>收信过滤</h3><span class="settings-badge" data-badge="filter" hidden></span></div>
-                  <p>黑名单直接丢弃，白名单留空表示不限制收件地址。</p>
-                </div>
+                <div class="settings-section-title"><span data-icon="shield"></span><h3>安全</h3><span class="settings-badge" data-badge="security" hidden></span></div>
+                <p id="turnstile-settings-hint">配置 Turnstile 人机验证；密钥留空保存表示不修改。</p>
               </header>
-              <div class="settings-section-body settings-grid two-column">
+              <div class="settings-card settings-grid two-column">
                 <div class="field">
-                  <label for="blocked-senders">发件人黑名单</label>
-                  <textarea class="input textarea" id="blocked-senders" rows="4" placeholder="spam@example.com&#10;@ads.example.com&#10;bad-domain.com" aria-describedby="blocked-senders-hint"></textarea>
-                  <p class="hint" id="blocked-senders-hint">每行一条：a@b.com 匹配完整地址；@b.com 和 b.com 匹配该域名及子域。命中后静默丢弃，不发送退信。</p>
+                  <label for="ts-site-key">Site Key</label>
+                  <input class="input" id="ts-site-key" aria-describedby="turnstile-settings-hint" autocomplete="off" placeholder="0x4AAA...">
                 </div>
                 <div class="field">
-                  <label for="allowed-recipients">收件人白名单</label>
-                  <textarea class="input textarea" id="allowed-recipients" rows="4" placeholder="留空 = 接收本域任意地址" aria-describedby="allowed-recipients-hint"></textarea>
-                  <p class="hint" id="allowed-recipients-hint">留空表示不限制收件地址；填写后，未匹配名单的邮件会静默丢弃，不发送退信。请确认地址填写正确。</p>
+                  <label for="ts-secret">Secret Key</label>
+                  <input class="input" id="ts-secret" aria-describedby="turnstile-settings-hint" type="password" autocomplete="off" placeholder="0x4AAA...">
                 </div>
               </div>
             </section>
 
             <section class="settings-section">
               <header class="settings-section-head">
-                <span class="settings-section-icon"><span data-icon="inbox"></span></span>
-                <div class="settings-section-text">
-                  <div class="settings-section-title"><h3>收信限制</h3></div>
-                  <p>控制单封邮件的体积上限。</p>
-                </div>
+                <div class="settings-section-title"><span data-icon="palette"></span><h3>外观</h3><span class="settings-badge" data-badge="appearance" hidden></span></div>
+                <p>自定义站点名称、Logo 与登录页背景。</p>
               </header>
-              <div class="settings-section-body settings-grid two-column">
+              <div class="settings-card settings-grid">
                 <div class="field">
-                  <label for="max-message">单封邮件上限</label>
-                  <div class="inline-input"><input class="input" id="max-message" type="number" min="1" max="25" step="1" aria-describedby="max-message-hint"><span class="unit">MB</span></div>
-                  <p class="hint" id="max-message-hint">可填写 1–25 MB，超过上限的邮件将被拒收。</p>
+                  <label for="site-name">站点名称</label>
+                  <input class="input" id="site-name" autocomplete="off" maxlength="40" placeholder="MailFlare">
                 </div>
                 <div class="field">
-                  <label for="max-body">正文入库上限</label>
-                  <div class="inline-input"><input class="input" id="max-body" type="number" min="4" max="900" step="4" aria-describedby="max-body-hint"><span class="unit">KB</span></div>
-                  <p class="hint" id="max-body-hint">可填写 4–900 KB，超过部分在数据库中截断；配置 R2 并成功保存原文后，可导出完整 EML。</p>
+                  <label for="site-logo">Logo 地址</label>
+                  <div class="media-row">
+                    <input class="input" id="site-logo" autocomplete="off" placeholder="https://example.com/logo.png" aria-describedby="site-logo-hint">
+                    <span class="media-preview" id="site-logo-preview" aria-hidden="true"><span data-icon="mail"></span></span>
+                  </div>
+                  <p class="hint" id="site-logo-hint">仅支持 https:// 图片地址，留空使用默认图标。</p>
                 </div>
                 <div class="field">
-                  <label for="max-attachment">单个附件上限</label>
-                  <div class="inline-input"><input class="input" id="max-attachment" type="number" min="1" max="25" step="1" aria-describedby="max-attachment-hint"><span class="unit">MB</span></div>
-                  <p class="hint" id="max-attachment-hint">可填写 1–25 MB，超限附件不单独保存；原文已保存时，可导出 EML 查看。</p>
-                </div>
-                <div class="field">
-                  <label for="r2-concurrency">附件上传并发</label>
-                  <input class="input" id="r2-concurrency" type="number" min="1" max="16" step="1" aria-describedby="r2-concurrency-hint">
-                  <p class="hint" id="r2-concurrency-hint">可填写 1–16，表示同时上传的附件数量。</p>
+                  <label for="site-background">登录页背景</label>
+                  <div class="media-row">
+                    <input class="input" id="site-background" autocomplete="off" placeholder="https://example.com/bg.jpg" aria-describedby="site-background-hint">
+                    <span class="media-preview wide" id="site-background-preview" aria-hidden="true"><span data-icon="image"></span></span>
+                  </div>
+                  <p class="hint" id="site-background-hint">仅支持 https:// 图片地址，留空使用默认背景。</p>
                 </div>
               </div>
             </section>
 
             <section class="settings-section">
               <header class="settings-section-head">
-                <span class="settings-section-icon"><span data-icon="sliders"></span></span>
-                <div class="settings-section-text">
-                  <div class="settings-section-title"><h3>邮件列表</h3></div>
-                  <p>每页加载的邮件数量。</p>
-                </div>
+                <div class="settings-section-title"><span data-icon="sliders"></span><h3>限额与分页</h3></div>
+                <p>控制邮件体积上限、上传并发与列表分页大小。</p>
               </header>
-              <div class="settings-section-body settings-grid two-column">
-                <div class="field">
-                  <label for="page-size">每页条数</label>
-                  <input class="input" id="page-size" type="number" min="1" max="100" step="1" aria-describedby="page-size-hint">
-                  <p class="hint" id="page-size-hint">可填写 1–100，且不能超过每页条数上限。</p>
+              <div class="settings-card flush">
+                <div class="settings-card-part settings-grid two-column">
+                  <div class="field">
+                    <label for="max-message">单封邮件上限</label>
+                    <div class="inline-input"><input class="input" id="max-message" type="number" min="1" max="25" step="1" aria-describedby="max-message-hint"><span class="unit">MB</span></div>
+                    <p class="hint" id="max-message-hint">1–25 MB，超出拒收。</p>
+                  </div>
+                  <div class="field">
+                    <label for="max-body">正文入库上限</label>
+                    <div class="inline-input"><input class="input" id="max-body" type="number" min="4" max="900" step="4" aria-describedby="max-body-hint"><span class="unit">KB</span></div>
+                    <p class="hint" id="max-body-hint">4–900 KB，超出截断，R2 原文不受影响。</p>
+                  </div>
+                  <div class="field">
+                    <label for="max-attachment">单个附件上限</label>
+                    <div class="inline-input"><input class="input" id="max-attachment" type="number" min="1" max="25" step="1" aria-describedby="max-attachment-hint"><span class="unit">MB</span></div>
+                    <p class="hint" id="max-attachment-hint">1–25 MB，超限附件不单独保存。</p>
+                  </div>
+                  <div class="field">
+                    <label for="r2-concurrency">附件上传并发</label>
+                    <input class="input" id="r2-concurrency" type="number" min="1" max="16" step="1" aria-describedby="r2-concurrency-hint">
+                    <p class="hint" id="r2-concurrency-hint">1–16，同时上传的附件数。</p>
+                  </div>
                 </div>
-                <div class="field">
-                  <label for="page-size-max">每页条数上限</label>
-                  <input class="input" id="page-size-max" type="number" min="1" max="200" step="1" aria-describedby="page-size-max-hint">
-                  <p class="hint" id="page-size-max-hint">可填写 1–200。</p>
+                <div class="settings-card-part settings-grid two-column">
+                  <div class="field">
+                    <label for="page-size">每页条数</label>
+                    <input class="input" id="page-size" type="number" min="1" max="100" step="1" aria-describedby="page-size-hint">
+                    <p class="hint" id="page-size-hint">1–100，不超过每页条数上限。</p>
+                  </div>
+                  <div class="field">
+                    <label for="page-size-max">每页条数上限</label>
+                    <input class="input" id="page-size-max" type="number" min="1" max="200" step="1" aria-describedby="page-size-max-hint">
+                    <p class="hint" id="page-size-max-hint">1–200。</p>
+                  </div>
                 </div>
               </div>
             </section>

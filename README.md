@@ -132,7 +132,7 @@ Bark 在「设置 → 消息通知」里启用，默认使用 **Service Binding*
 - **Service Binding（默认）**：通过 `wrangler.toml` 中的 `[[services]]`（`binding = "BARK"`, `service = "bark-worker"`）直接内部调用同账号下的 `bark-worker` 的 `POST /push`，不经过公网，也不受 `global_fetch_strictly_public` 或反向代理风控影响。部署前需确保同账号下已部署 `bark-worker`。
 - **HTTP 地址**：默认 `https://api.day.app`，也可填写自建服务的根地址。
 
-Device Key 单独填写，支持英文或中文逗号分隔多个设备 Key（例如同时推送到 iPhone 与 Apple Watch），留空保存不会覆盖已存的 Key。验证码推送自动附带 `copy`（一键复制验证码）、`group: "MailFlare"` 与 `level: "timeSensitive"`。保存后点击「测试」检查通知。验证码推送和收信失败告警都会使用已启用的渠道。
+Device Key 单独填写，支持英文或中文逗号分隔多个设备 Key（例如同时推送到 iPhone 与 Apple Watch），留空保存不会覆盖已存的 Key。验证码推送自动附带 `copy`（一键复制验证码）、`group: "MailFlare"`、`level: "timeSensitive"` 与 `ttl: 600`（10 分钟后自动清理过期验证码）。保存后点击「测试」检查通知。验证码推送和收信失败告警都会使用已启用的渠道。
 
 设置页各分区标题旁的状态徽标会直接标出「未启用 / 配置不完整 / 已配置」，
 不必再靠读输入框占位符判断；Logo 与登录页背景填了地址就即时预览，格式不对会标红。

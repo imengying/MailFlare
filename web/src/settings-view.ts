@@ -58,10 +58,19 @@ export function createSettingsController(
   /** 最近一次从服务端读到的设置；状态徽标要靠它区分「已设置」与「未填」。 */
   let loadedSettings: SettingsView | null = null;
 
+  let testing = false;
+
+  const syncTestButton = (): void => {
+    const button = el<HTMLButtonElement>("#test-push");
+    button.disabled = testing || loading || saving || !loaded || dirty;
+    el<HTMLElement>("#test-push-hint").hidden = !dirty || !loaded;
+  };
+
   const setDirty = (value: boolean): void => {
     dirty = value;
     el<HTMLElement>("#settings-dirty").hidden = !dirty;
     el<HTMLButtonElement>("#settings-save").disabled = !dirty || saving || loading || !loaded;
+    syncTestButton();
   };
 
   const show = (open: boolean): void => {
@@ -234,7 +243,6 @@ export function createSettingsController(
 
   // ---- 测试推送 ---------------------------------------------------------
   // 用独立按钮而不是表单提交：测试不应触发保存，也不该改动 dirty 状态。
-  let testing = false;
   const testResult = (): HTMLElement => el<HTMLElement>("#test-push-result");
 
   type TestChannel = { name: string; status: string; message: string };
@@ -308,10 +316,10 @@ export function createSettingsController(
 
   const testButton = (): HTMLButtonElement => el<HTMLButtonElement>("#test-push");
   testButton().addEventListener("click", () => {
-    if (testing) return;
+    if (testing || dirty || !loaded) return;
     testing = true;
     const button = testButton();
-    button.disabled = true;
+    syncTestButton();
     button.textContent = "测试中…";
     testResult().hidden = true;
 
@@ -331,8 +339,8 @@ export function createSettingsController(
         });
       } finally {
         testing = false;
-        button.disabled = false;
-        button.textContent = "测试";
+        button.textContent = "测试推送";
+        syncTestButton();
       }
     })();
   });
@@ -342,6 +350,7 @@ export function createSettingsController(
       control.disabled = disabled;
     });
     el<HTMLButtonElement>("#settings-save").disabled = disabled || !dirty || !loaded;
+    syncTestButton();
   };
 
   /**
